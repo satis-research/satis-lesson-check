@@ -1,13 +1,15 @@
 """What the agent itself cost, by class of call: a runs file made from the agent's own record.
 
-    python -m satis_counter.cost --dir ~/agent-counter [--state-db ~/.hermes/state.db] [--log FILE ...]
+    python3.12 -m satis_counter.cost --dir ~/agent-counter [--state-db ~/.hermes/state.db] [--log FILE ...]
 
-It reads only: the agent's database (opened read-only) and its `agent.log*` files. It calls no
-model. It writes two files into `<dir>/cost/`: `runs.jsonl`, one line per run with counts and
-labels (class, model, calls, token counts, the day; for a scheduled job its name), and
-`coverage.json` (the days the log covers and what could not be read). No message, prompt or
-reply is written: the only text read is a scheduled run's last reply, tested in memory for the
-agent's "nothing to report" marker. The weekly receipt (`python -m satis_counter.receipt`) reads
+It reads only: the agent's database (opened read-only) and its log, `logs/agent.log*` beside the
+database (or the files given with `--log`). It calls no model. It writes two files into
+`<dir>/cost/`: `runs.jsonl`, one line per run with counts and labels (class, model, calls, token
+counts, the day; for a scheduled job its name), and `coverage.json` (the days the log covers, what
+could not be read, and which database the folder counts: a salted hash of its full path, never the
+path; a folder that counts another database is refused). No message, prompt or reply is written:
+the only text read is a scheduled run's last reply, tested in memory for the agent's "nothing to
+report" marker. The weekly receipt (`python3.12 -m satis_counter.receipt`) reads
 these files; give it `--prices FILE` for money, else it shows tokens.
 
 How a run is classed, from the session's `source`: `cron` is "scheduled", `kanban` and
@@ -18,7 +20,8 @@ side calls (background reviews, cache refreshes, titles, summaries) are "auxilia
 What a line is: a session's model calls on one model on one day, from the log's `API call`
 lines (a chat that runs for days is one line a day; a scheduled run is kept whole on the day of
 its first call). A scheduled run that called the model and ended with the marker has outcome
-"nothing". A background review is one line per logged review, "nothing" when it saved nothing.
+"nothing". A run with no stored reply has no outcome. A background review is one line per logged
+review, "nothing" when it saved nothing.
 Other auxiliary rows come from the database, which holds no time for them: they take the day
 their session started. The agent's own session total holds the plain calls and the cache
 refreshes; every other auxiliary line is marked as not in it. Each line carries its session's
@@ -50,22 +53,25 @@ from __future__ import annotations
 
 import sys
 
-if __name__ == "__main__" and sys.version_info < (3, 12):
+if __name__ == "__main__" and sys.version_info < (3, 11):
     # Any Python 3 reads this far, so an old `python3` gets one line and no traceback
-    # (everything below needs 3.12 or later).
+    # (everything below needs 3.11 or later).
     sys.stderr.write(
-        "satis_counter.cost: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "satis_counter.cost: not run: Python %d.%d; this command needs 3.11 or later "  # noqa: UP031
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.cost ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
 import argparse
 import collections
+import contextlib
 import glob
 import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
 from datetime import datetime
@@ -96,6 +102,52 @@ REVIEW_TURN = re.compile(
     r"^(\S+ \S+) INFO \[[^\]]*\] agent\.turn_context: conversation turn: session=(\S+) model=(\S+) "
 )
 REVIEW_PROMPT = "msg='Review the conversation above"
+
+
+NO_CALL_YET = "the agent has made no model call yet: nothing to count"
+NO_CALL_LINE = (
+    "the log holds no `API call` line this reads: either the agent made no model call in these logs, "
+    "or its version writes them another way"
+)
+
+
+def made_a_call(db_path: Path) -> bool | None:
+    """Whether the database holds a session with a model call: True, False, or None when it does not
+    say (no column that counts calls or tokens, or it cannot be read). Counts only; no text is read."""
+    try:
+        db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        said = False
+        for table in ("sessions", "session_model_usage"):
+            have = _columns(db, table)
+            counted = [c for c in ("api_call_count", "input_tokens", "output_tokens") if c in have]
+            if not counted:
+                continue
+            said = True
+            where = " OR ".join(f"coalesce({c}, 0) > 0" for c in counted)
+            if db.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1").fetchone():  # noqa: S608
+                return True
+        if {"role"} <= _columns(db, "messages"):
+            said = True
+            if db.execute("SELECT 1 FROM messages WHERE role = 'assistant' LIMIT 1").fetchone():
+                return True
+        return False if said else None
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+
+
+def own_folder(folder: Path) -> Path:
+    """Make the counter's --dir readable by you only (0o700) when this makes it; a folder that is
+    already there is left as it is."""
+    folder = Path(folder).expanduser()
+    if not folder.exists():
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.chmod(folder, 0o700)
+    return folder
 
 
 class CostError(ValueError):
@@ -187,18 +239,26 @@ def _usage(inp: int, cw: int, cr: int, out: int) -> dict[str, int]:
     return {"input": inp, "cache_write": cw, "cache_read": cr, "output": out}
 
 
-def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The runs and what they cover. Raises `CostError` when the record is not the shape it reads."""
+def make_runs(
+    db_path: Path, logs: list[Path], from_home: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The runs and what they cover (`from_home`: `logs` is what the home's logs folder holds, no --log
+    given). Raises `CostError` when the record is not the shape it reads."""
     if not Path(db_path).is_file():
         raise CostError("no agent database at --state-db")
     logs = [Path(p) for p in logs if Path(p).is_file()]
     if not logs:
-        raise CostError("no agent log file found (give --log FILE ...)")
+        raise CostError(
+            "no agent log file found in the home's logs folder (a new agent may not have one yet; give "
+            "--log FILE ...)"
+            if from_home
+            else "no agent log file found (give --log FILE ...)"
+        )
     calls, reviews, reviews_without_session = parse_log(logs)
     if not calls:
-        raise CostError(
-            "the log holds no `API call` line this reads (the agent's version writes its log another way)"
-        )
+        if made_a_call(db_path) is False:
+            raise CostError(NO_CALL_YET)
+        raise CostError(NO_CALL_LINE)
     db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
         have = _columns(db, "sessions")
@@ -281,7 +341,8 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
             row["first_call"] = first_line[(sid, model, day)]
         if kind == "scheduled":
             row["job"] = (sessions[sid]["title"] or "").split(" · ")[0].strip() or "(no name)"
-            row["outcome"] = "nothing" if silent(last_reply.get(sid)) else "work"
+            if sid in last_reply:
+                row["outcome"] = "nothing" if silent(last_reply[sid]) else "work"
         rows.append(row)
     called = {sid for sid, _model, _day in by_key}
     for sid, s in sessions.items():
@@ -311,7 +372,7 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         """The session an auxiliary line belongs to: its mark, and its class when the database has it."""
         return {"session": _key(sid)} | ({"session_class": kind_of(sid)} if sid in sessions else {})
 
-    mismatched = 0
+    mismatched = from_database = 0
     for key, (n, inp, out, cr, cw) in sorted(aux.items()):
         sid, task, model = key
         kind = f"auxiliary: {task}"
@@ -334,6 +395,7 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         day = sessions.get(sid, {}).get("day")
         if day is None or not days[0] <= day <= days[-1]:
             continue  # no time for it inside the days the log covers
+        from_database += 1
         rows.append(
             {"class": kind, "model": model or None, "day": day, "calls": n}
             | {"usage": _usage(inp, cw, cr, out), "in_harness_total": counted}
@@ -361,6 +423,7 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         "reviews_logged_without_session": reviews_without_session,
         "review_rows_whose_logged_sums_differ": mismatched,
         "auxiliary_rows_in_database": len(aux),
+        "auxiliary_lines_from_database": from_database,
     }
     return rows, coverage
 
@@ -373,6 +436,54 @@ def _key(name: str) -> str:
     return hashlib.sha256(name.encode()).hexdigest()[:12]
 
 
+def _holds_sessions(folder: Path) -> bool:
+    try:
+        return any(not f.name.startswith("agent-") and f.is_file() for f in folder.glob("*.jsonl"))
+    except OSError:
+        return False
+
+
+def projects_parent(folders: list[Path], given: list[str], with_text: bool = False) -> str | None:
+    """The one line for a folder given with --projects that holds no session file while its sub-folders
+    do (the folder that holds the project folders), or None. The folder is named only with `with_text`."""
+    for folder, name in zip(folders, given, strict=True):
+        if _holds_sessions(folder):
+            continue
+        try:
+            below = sum(1 for sub in folder.iterdir() if sub.is_dir() and _holds_sessions(sub))
+        except OSError:
+            continue
+        if below:
+            shown = name.rstrip("/") if with_text else "<folder>"
+            return (
+                f"this folder holds {below:,} project folder{'' if below == 1 else 's'}: name one, "
+                f"or give '{shown}/*' in quotes"
+            )
+    return None
+
+
+OTHER_AGENT = "this folder counts another agent; give this agent a folder of its own"
+
+
+def database_mark(db: Path, out: Path) -> dict[str, str]:
+    """Which database `<dir>/cost/` counts: a salted hash of the database's resolved path, never the
+    path. A folder written before this was recorded takes the first database given. CostError when the
+    folder counts another one."""
+    noted: Any = None
+    with contextlib.suppress(OSError, ValueError):
+        noted = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    mark = noted.get("database") if isinstance(noted, dict) else None
+    if isinstance(mark, dict) and isinstance(mark.get("salt"), str) and isinstance(mark.get("hash"), str):
+        salt = mark["salt"]
+    else:
+        mark, salt = None, secrets.token_hex(16)
+    path = str(db.expanduser().resolve())
+    found = {"salt": salt, "hash": hashlib.sha256((salt + "\0" + path).encode()).hexdigest()}
+    if mark is not None and mark["hash"] != found["hash"]:
+        raise CostError(OTHER_AGENT)
+    return found
+
+
 def claude_code_runs(
     names: list[str], *, helper_usage: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any], set[str]]:
@@ -381,12 +492,19 @@ def claude_code_runs(
     from .session_import import SessionImportError
 
     folders: list[Path] = []
+    given: list[str] = []
     for name in names:
         name = os.path.expanduser(name)
         if any(mark in name for mark in "*?["):
-            folders += sorted(Path(match) for match in glob.glob(name) if Path(match).is_dir())
+            matched = sorted(Path(match) for match in glob.glob(name) if Path(match).is_dir())
+            folders += matched
+            given += [str(match) for match in matched]
         else:
             folders.append(Path(name))
+            given.append(name)
+    parent = projects_parent(folders, given)
+    if parent:
+        raise CostError(parent)
     try:
         if not folders:
             raise SessionImportError("no folder matches the patterns given with --projects")
@@ -487,7 +605,9 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="satis_counter.cost", description=__doc__.split("\n\n")[0])
     p.add_argument("--dir", required=True, help="the counter's private folder; `cost/` is written inside it")
     p.add_argument("--state-db", default="~/.hermes/state.db", help="the agent's database, read only")
-    p.add_argument("--log", nargs="+", help="the agent's log files (default: agent.log* beside the database)")
+    p.add_argument(
+        "--log", nargs="+", help="the agent's log files (default: logs/agent.log* beside the database)"
+    )
     p.add_argument(
         "--reader", choices=("hermes", "claude-code"), default="hermes",
         help="whose record to read (default: hermes, its database and log)",
@@ -524,10 +644,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.projects:
             rows, coverage, marks = claude_code_runs(args.projects, helper_usage=args.helper_usage)
         else:
-            rows, coverage = make_runs(db, logs)
+            database = database_mark(db, out)
+            rows, coverage = make_runs(db, logs, from_home=not args.log)
+            coverage["database"] = database
     except CostError as error:
         print(f"satis_counter.cost: {error}", file=sys.stderr)
         return 2
+    own_folder(out.parent)
     os.makedirs(out, mode=0o700, exist_ok=True)
     old = []
     if (out / "runs.jsonl").is_file():
@@ -551,8 +674,11 @@ def main(argv: list[str] | None = None) -> int:
     if marks is not None:
         left = coverage["helper_files_not_read"]
         print(
-            f"{len(rows):,} lines for {coverage['from']} to {coverage['to']}: {coverage['calls']:,} model "
-            f"calls in {coverage['sessions_with_calls']:,} sessions, {coverage['helper_calls']:,} calls of "
+            f"{len(rows):,} line{'' if len(rows) == 1 else 's'} for {coverage['from']} to {coverage['to']}: "
+            f"{coverage['calls']:,} model call{'' if coverage['calls'] == 1 else 's'} in "
+            f"{coverage['sessions_with_calls']:,} "
+            f"session{'' if coverage['sessions_with_calls'] == 1 else 's'}, "
+            f"{coverage['helper_calls']:,} calls of "
             "helper agents."
             + (
                 f" Not read: {left:,} helper agent file{'' if left == 1 else 's'} beside the sessions; "
@@ -568,15 +694,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             + (
                 f" {coverage['scripted_calls']:,} of the calls are in {coverage['scripted_sessions']:,} "
-                'sessions a script started (class "scripted").'
+                f"session{'' if coverage['scripted_sessions'] == 1 else 's'} a script started "
+                '(class "scripted").'
                 if coverage["scripted_sessions"]
                 else ""
             )
         )
         return 0
+    sessions, reviews = coverage["sessions_with_calls"], coverage["reviews_logged"]
+    side = coverage.get("auxiliary_lines_from_database", 0)
     print(
-        f"{len(rows):,} lines for {coverage['from']} to {coverage['to']}: {coverage['calls']:,} model calls "
-        f"in {coverage['sessions_with_calls']:,} sessions, {coverage['reviews_logged']:,} background reviews."
+        f"{len(rows):,} line{'' if len(rows) == 1 else 's'} for {coverage['from']} to {coverage['to']}: "
+        f"{coverage['calls']:,} model call{'' if coverage['calls'] == 1 else 's'} "
+        f"in {sessions:,} session{'' if sessions == 1 else 's'}, {reviews:,} background "
+        f"review{'' if reviews == 1 else 's'} in the log"
+        + (f"; {side:,} side-call row{'' if side == 1 else 's'} from the database" if side else "")
+        + "."
     )
     return 0
 

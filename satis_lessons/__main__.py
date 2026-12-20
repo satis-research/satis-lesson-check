@@ -7,6 +7,8 @@
     python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
     python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
     python -m satis_lessons same FILE LATER_ID EARLIER_ID
+    python -m satis_lessons export --lessons-file FILE [--about-file A] [--for LABEL] [--format markdown|text]
+    python -m satis_lessons import-text --lessons-file FILE --from LABEL [--source FILE|-]
 
 `check` prints every problem by line (never the lesson's text) and exits 1 when the file is not
 valid. `from-counter` brings a nightly counter's lessons and repeats into FILE (made when it is
@@ -25,6 +27,9 @@ your own command, which of the lessons learned lately on one agent say what an e
 another agent says, and notes the pairs by number (without `--ask-command` it only counts what it
 would ask). `same` is your yes to a pair: the later lesson is replaced by the earlier one, which
 notes that it was said again on the other agent.
+`export` prints the kept lessons (and, with `--about-file`, the kept about entries) as one plain
+page to paste where the person chooses; it writes nothing. `import-text` reads plain text, one
+candidate lesson a line, and adds each new one as `proposed`: `review` keeps or drops them.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from . import about as ab
+from . import bridge as b
 from . import crossing as x
 from . import review as r
 from . import store as s
@@ -77,6 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     yes.add_argument("file")
     yes.add_argument("later", type=int)
     yes.add_argument("earlier", type=int)
+    export_p = commands.add_parser("export")
+    export_p.add_argument("--lessons-file", required=True)
+    export_p.add_argument("--about-file")
+    export_p.add_argument("--for", dest="label")
+    export_p.add_argument("--format", choices=b.FORMATS, default="markdown")
+    take = commands.add_parser("import-text")
+    take.add_argument("--lessons-file", required=True)
+    take.add_argument("--from", dest="label", required=True)
+    take.add_argument("--source", default="-")
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -208,6 +224,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"{pair['old']} ({pair['learned_on']}) said again"
                 )
             return 0
+        if args.command == "export":
+            return export(args)
+        if args.command == "import-text":
+            return import_text(args)
         if args.command == "same":
             done = x.same(args.file, args.later, args.earlier)
             print(
@@ -235,6 +255,56 @@ def main(argv: list[str] | None = None) -> int:
     except s.LessonsError as exc:
         print(f"satis_lessons: {exc}", file=sys.stderr)
         return 2
+
+
+def export(args: argparse.Namespace) -> int:
+    """The page on stdout; a file the checker refuses: one line on stderr, exit 2 (no path, no text)."""
+    if args.label is not None and not s._is_label(args.label):
+        raise s.LessonsError("--for is a label: lower-case letters, digits, `.`, `_`, `-`; at most 32")
+    try:
+        store = s.read(Path(args.lessons_file).expanduser())
+    except s.LessonsError:
+        print(
+            "satis_lessons: the lesson file cannot be read or is not valid; `check` says which lines",
+            file=sys.stderr,
+        )
+        return 2
+    s.set_back(store)  # in memory only: a counted lesson nobody kept is not printed
+    entries = None
+    if args.about_file:
+        try:
+            entries = ab.read(args.about_file).entries
+        except s.LessonsError:
+            print(
+                "satis_lessons: the about file cannot be read or is not valid; "
+                "`about check` says which lines",
+                file=sys.stderr,
+            )
+            return 2
+    sys.stdout.write(b.export_page(store.lessons, entries, args.label, args.format))
+    return 0
+
+
+def import_text(args: argparse.Namespace) -> int:
+    """One line of counts, then the reminder that nothing was kept. Never a lesson's text."""
+    try:
+        if args.source == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(args.source).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise s.LessonsError(f"the text to import cannot be read ({type(exc).__name__})") from None
+    found, too_long = b.read_candidates(text)
+    got = b.import_candidates(args.lessons_file, args.label, found, too_long=too_long)
+    line = (
+        f"{got['read']} line{'' if got['read'] == 1 else 's'} read: {got['added']} added as proposed, "
+        f"{got['already']} already in the file, {got['too_long']} over {s.TEXT_MAX} characters"
+    )
+    if got["skipped"]:
+        line += f", {got['skipped']} left out (at most {b.ADD_MAX} are added in one run; run it again)"
+    print(line)
+    print("Proposed, not kept: run review to keep or drop them.")
+    return 0
 
 
 if __name__ == "__main__":

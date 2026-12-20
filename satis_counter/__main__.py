@@ -13,7 +13,10 @@ if sys.version_info < (3, 12):  # noqa: UP036 - the point of this file
     except (AttributeError, ValueError):
         by_hand = False
     if "--count-only" in args or by_hand:  # a person at a terminal: say it there as well (cron stays quiet)
-        sys.stderr.write("satis_counter: %s (give its full path)\n" % said)  # noqa: UP031
+        sys.stderr.write(
+            "satis_counter: %s (run it as `/full/path/to/pythonX.Y -m satis_counter ...` "  # noqa: UP031
+            "with a newer Python)\n" % said
+        )
     folder = None
     for i, arg in enumerate(args):
         if arg == "--dir" and i + 1 < len(args):

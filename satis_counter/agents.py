@@ -1,12 +1,12 @@
 """One page for several agents: a line per agent, each with how it was counted.
 
-    python -m satis_counter.agents --agent hermes=~/agent-counter --agent claude-code=~/cc-counter
+    python3.12 -m satis_counter.agents --agent hermes=~/agent-counter --agent claude-code=~/cc-counter
         [--check-log claude-code=~/cc-check/checks.jsonl] [--lessons-file FILE]
         [--prices FILE] [--until 2026-12-14] [--days 7] [--json]
 
 Each `--agent LABEL=FOLDER` is one agent's own counter folder (the nightly counter's `--dir`; the
 label is the one that counter writes under, its `--agent`). The numbers of one agent are exactly
-the weekly receipt's (`python -m satis_counter.receipt --dir FOLDER`), which stays the page with
+the weekly receipt's (`python3.12 -m satis_counter.receipt --dir FOLDER`), which stays the page with
 the detail. This page reads the same files, calls no model, writes nothing, and holds counts,
 dates and the labels you chose: no lesson text.
 
@@ -16,7 +16,7 @@ for a lesson learned on one agent and said again on another unless your lesson f
 each counter reads one agent's record and knows only that agent's lessons.
 
 `--check-log LABEL=FILE` is that agent's check log. When a file `starts.jsonl` lies beside it (the
-log of session starts that `python -m satis_claude_code session-start --dir` writes; see
+log of session starts that `python3.12 -m satis_claude_code session-start --dir` writes; see
 `claude-code.md`), the page says how often lessons were placed at a session's start.
 """
 
@@ -27,7 +27,8 @@ import sys
 if __name__ == "__main__" and sys.version_info < (3, 12):
     sys.stderr.write(
         "satis_counter.agents: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.agents ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -289,7 +290,8 @@ def _cost_notes(cost: dict[str, Any], found: dict[str, Any]) -> list[str]:
         )
     if cost["covers_to"] and cost["covers_to"] < found["to"]:
         notes.append(
-            f"    its cost record ends on {cost['covers_to']}: run `python -m satis_counter.cost` again"
+            f"    its cost record ends on {cost['covers_to']}: run {receipt.COST_CMD} again "
+            "(your own folder if it differs)"
         )
     return notes
 
@@ -461,8 +463,8 @@ def describe(found: dict[str, Any]) -> str:
             lines += [
                 f"  {n} pair{'' if n == 1 else 's'} of lessons from different agents may say the same thing "
                 "(a model's reading, not a count):",
-                "    `python -m satis_lessons crossing FILE` lists them;",
-                "    `python -m satis_lessons same FILE LATER EARLIER` is your yes to one.",
+                "    `python3.12 -m satis_lessons crossing FILE` lists them;",
+                "    `python3.12 -m satis_lessons same FILE LATER EARLIER` is your yes to one.",
             ]
         if lessons["crossing_asks"]:
             lines += [
@@ -475,7 +477,7 @@ def describe(found: dict[str, Any]) -> str:
                 "  Not counted: a lesson learned on one agent and said again on another. Each counter reads",
                 "  one agent and knows only that agent's lessons, so (when your counters keep one lesson",
                 "  file) such a repeat is written down as a new lesson. To look for such pairs:",
-                "  `python -m satis_lessons crossing FILE --ask-command ...`; your yes to one: `same`.",
+                "  `python3.12 -m satis_lessons crossing FILE --ask-command ...`; your yes to one: `same`.",
             ]
     lines += [
         "",

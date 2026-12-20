@@ -1,11 +1,11 @@
 """Where the tokens went: one screen from a Hermes agent's own record, every profile of a home.
 
-    python -m satis_counter.where --home ~/.hermes [--days 14] [--to DAY] [--with-text] [--all]
+    python3.12 -m satis_counter.where --home ~/.hermes [--days 14] [--to DAY] [--with-text] [--all]
         [--since DAY] [--dir FOLDER] [--shadow-log FILE]
-    python -m satis_counter.where --state-db FILE [--state-db FILE ...]
-    python -m satis_counter.where --runs FILE [--runs FILE ...] --all
-    python -m satis_counter.where --sample [--with-text]
-    python -m satis_counter.where --home ~/.hermes --json [same arguments]   (one JSON object, satis.where/1)
+    python3.12 -m satis_counter.where --state-db FILE [--state-db FILE ...]
+    python3.12 -m satis_counter.where --runs FILE [--runs FILE ...] --all
+    python3.12 -m satis_counter.where --sample [--with-text]
+    python3.12 -m satis_counter.where --home ~/.hermes --json [same arguments] (one JSON object)
 
 It calls no model and uses no network. For every profile of a home (the home itself and each
 `profiles/<name>/`; a folder whose name starts with a dot is not a profile) it reads, read-only:
@@ -31,12 +31,13 @@ from __future__ import annotations
 
 import sys
 
-if __name__ == "__main__" and sys.version_info < (3, 12):
+if __name__ == "__main__" and sys.version_info < (3, 11):
     # Any Python 3 reads this far, so an old `python3` gets one line and no traceback
-    # (everything below needs 3.12 or later).
+    # (everything below needs 3.11 or later).
     sys.stderr.write(
-        "satis_counter.where: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "satis_counter.where: not run: Python %d.%d; this command needs 3.11 or later "  # noqa: UP031
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.where ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -73,7 +74,7 @@ FIRING = 3
 #: Pausing a job: the harness's own command, with the job's exact id (see `where_read`'s note);
 #: printed only for an id and a profile id of the shape the harness takes.
 PAUSE = "hermes cron pause"
-JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+CRON_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 COLD_BELOW = 0.75
 CHARS_A_TOKEN = 4
@@ -97,9 +98,15 @@ KIND_KEYS = ("you_typing", "agents_for_agents", "scheduled", "background")
 #: `hermes_cli/config_defaults.py:786-796` sets it on, and the harness's memory guide documents it
 #: ("Disabling automatic reviews": automatic reviews stop, `/refine` still works).
 REVIEW_SETTING = "auxiliary.background_review.enabled"
-#: Under the first cut that suggests a pre-check (once only): try it in shadow first.
+#: Under the first cut that suggests a pre-check (once only): try it in shadow first. Two lines: the
+#: sentence, then the command a person runs first (`wrap`, as the counter's guide says), whole on its own
+#: line even when the job's id takes it past the page's width; the cut's job id is filled in, the
+#: pre-check is the person's own.
 SHADOW_HINT = (
-    "     Try it in shadow first: it stops no run and logs which it would skip (satis_counter.shadow)."
+    "     Try it in shadow first (it stops no run), with your pre-check script in place of YOUR_CHECK.py:"
+)
+SHADOW_COMMAND = (
+    "python3.12 -m satis_counter.shadow wrap --job {job} --check YOUR_CHECK.py --out satis_shadow_{short}.py"
 )
 SHADOW_NOW = "Its pre-check runs in shadow now: satis_counter.shadow report shows what it would skip."
 
@@ -119,7 +126,7 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list
     for home in homes:
         home = Path(home).expanduser()
         if not home.is_dir():
-            raise WhereError("--home is not a folder")
+            raise WhereError("--home is not a folder (the default is ~/.hermes; give your Hermes home)")
         found = [("default", home, home / "state.db", "", home)] if (home / "state.db").exists() else []
         try:
             # The harness keeps deleted profiles in a folder whose name starts with a dot.
@@ -305,7 +312,8 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
             text += f"Its pre-check lets these runs through: {lower(ask)} to tighten it."
         else:
             text += f"{ask} to add a pre-check to this job so it wakes the model only when there is "
-            text += "something to say."
+            text += "something to say. If only the model can tell (it searches and judges itself), "
+            text += "a pre-check cannot help: run the job less often, or name the sources it should read."
         out.append((save, text, j))
         items[id(j)] = {
             "kind": "tighten_pre_check" if j["gate"] else "add_pre_check",
@@ -368,6 +376,11 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
     return [(items[id(j)], text) for _save, text, j in out]
 
 
+def refused_calls(n: int) -> str:
+    """The count with its noun: 1 refused call, 2 refused calls."""
+    return "1 refused call" if n == 1 else f"{n:,} refused calls"
+
+
 def recent_refusals(found: rd.Found) -> list[tuple[dict[str, Any], str, int, float]]:
     """(profile, plan, refused calls in the last 24 hours, seconds since the last), the ones refused now
     first, then the most refused, then by agent number."""
@@ -421,10 +434,16 @@ def fired_jobs(found: rd.Found, p: dict[str, Any]) -> tuple[list[tuple[dict[str,
     return sorted(fired, key=lambda item: (-item[1], item[0]["id"])), False
 
 
+def shadow_hint(job: str) -> list[str]:
+    """The lines under a cut that asks for a pre-check: the sentence, then the `wrap` command with the
+    cut's job id, whole."""
+    return [SHADOW_HINT, "       " + SHADOW_COMMAND.format(job=job, short=job[:8])]
+
+
 def pause_command(p: dict[str, Any], job: str, with_text: bool) -> str | None:
     """The harness's command that pauses a job, or None when the page cannot print it: an id or a
     profile of another shape, a database given alone, or a profile name without `--with-text`."""
-    if p["cli"] is None or not JOB_ID.fullmatch(job):
+    if p["cli"] is None or not CRON_ID.fullmatch(job):
         return None
     if p["cli"] == "":
         return f"{PAUSE} {job}"
@@ -585,8 +604,8 @@ class Page:
         told: set[int] = set()
         for p, plan, n, since in refused[:SHOWN]:
             out += wrapped(
-                f"Refused now: {agent(p, self.text)} on plan {plan}: {n:,} refused calls in the last "
-                f"24 hours, the last {ago(since)}.",
+                f"Refused now: {agent(p, self.text)} on plan {plan}: {refused_calls(n)} in the last "
+                f"24 hours, latest {ago(since)}.",
                 "",
                 "  ",
             )
@@ -599,14 +618,15 @@ class Page:
             p, _plan, n, since = recent[0]
             out += wrapped(
                 f"No agent is refused by its plan now. In the last 24 hours: {agent(p, self.text)}, "
-                f"{n:,} refused calls, the last {ago(since)}.",
+                f"{refused_calls(n)}, latest {ago(since)}.",
                 "",
                 "  ",
             )
         elif not refused:
             out.append("No agent was refused by its plan in the last 24 hours.")
         if unknown:
-            out += wrapped(f"  (Not known for {agents(unknown, self.text)}: no log.)", "", "  ")
+            # After the last "Refused now" block, at the left edge: not inside another agent's block.
+            out += wrapped(f"(Not known for {agents(unknown, self.text)}: no log.)", "", "  ")
         return out
 
     def firing(self, p: dict[str, Any]) -> list[str]:
@@ -661,23 +681,25 @@ class Page:
                 )
             return out
         out += self.remedy(p, tasks, jobs)
-        printable = [t for t, *_rest in tasks if TASK_ID.fullmatch(t) or (self.text and JOB_ID.fullmatch(t))]
+        printable = [t for t, *_rest in tasks if TASK_ID.fullmatch(t) or (self.text and CRON_ID.fullmatch(t))]
         # every command, never a part of the list: a job left out keeps knocking
         commands = [f"{BLOCK} {t}" for t in printable]
         paused = [c for j, _n, _bad in jobs if (c := pause_command(p, j["id"], self.text))]
         commands += paused
         if commands:
             # no full stop after a command: it would be copied with it
-            out += wrapped("For that person: " + "; ".join(commands), "  ", "    ")
+            # each command whole on its own line: a wrapped one cannot be pasted
+            out += ["  For that person:", *(f"    {c}" for c in commands)]
             undo = [f"{UNBLOCK} {' '.join(printable)}"] if printable else []
             undo += [c.replace(" cron pause ", " cron resume ") for c in paused]
             # blocked and paused things stay so: nothing restarts them when the plan answers again
             out += wrapped(
                 "To undo once the plan answers again (a weekly limit can take days; until then these "
-                f"stay stopped, and nothing restarts them by itself): {'; '.join(undo)}",
+                "stay stopped, and nothing restarts them by itself):",
                 "  ",
                 "    ",
             )
+            out += [f"    {c}" for c in undo]
         return out
 
     def remedy(
@@ -785,9 +807,9 @@ class Page:
                 continue  # a trade: no pre-check is suggested or held
             if j["shadow"]:
                 out += wrapped(SHADOW_NOW, "     ", "       ")
-            elif not j["gate"] and not hinted:
+            elif not j["gate"] and not hinted and CRON_ID.fullmatch(j["id"]):
                 hinted = True
-                out.append(SHADOW_HINT)
+                out += shadow_hint(j["id"])
             if ticks is not None:
                 out += self.shadow_lines(j, ticks)
         if unread:
@@ -990,7 +1012,8 @@ class Page:
                     else "    per-fire file: holds no fire"
                 )
             jobs = p["jobs"]
-            out.append("    jobs file: " + (f"{len(jobs):,} jobs" if jobs is not None else "not read"))
+            held = f"{len(jobs):,} job{'s' * (len(jobs) != 1)}" if jobs is not None else "not read"
+            out.append("    jobs file: " + held)
             for what, n in sorted(p["skipped"].items()):
                 out.append(f"    did not read: {n:,} {what}")
         for p in f.bad:
@@ -1034,7 +1057,7 @@ class Page:
             shown = [
                 f"{t} ({n:,} start{'s' * (n != 1)})"
                 for t, n, _r, _ts in tasks
-                if TASK_ID.fullmatch(t) or (self.text and JOB_ID.fullmatch(t))
+                if TASK_ID.fullmatch(t) or (self.text and CRON_ID.fullmatch(t))
             ]
             k = len(tasks)
             text = f"{agent(p, self.text)}: {k} task{'s' * (k != 1)}, {starts:,} starts, {refused:,} refused"
@@ -1404,7 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if args.sample:
         alone = not (args.home or args.state_db or args.runs or args.to or args.since or args.dir or args.all)
-        if not alone or args.days != 14 or args.shadow_log:
+        if not alone or args.days != 14 or args.shadow_log or args.json:
             print("satis_counter.where: --sample takes only --with-text", file=sys.stderr)
             return 2
         from . import where_sample
@@ -1449,6 +1472,7 @@ def main(argv: list[str] | None = None) -> int:
     print(page, end="")
     if out is not None:
         try:
+            cost.own_folder(out.parent)
             os.makedirs(out, mode=0o700, exist_ok=True)
             if args.json:
                 path = out / "where.json"

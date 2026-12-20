@@ -70,7 +70,14 @@ stretch is asked again the next night; the log line says why the call failed (`c
 error it reported, no answer in 30 minutes). The first night's larger caps hold until a night gets an answer,
 so a first run whose calls all fail (no `claude` found, say) does not use them up.
 
-**When it fails** it fails quiet: one line in `counts.log`, exit 0, nothing else touched. To stop it,
+**When it fails** it writes one line in `counts.log` and touches nothing else. Every run, by hand or
+from cron, prints its last line, and the night's last line also goes to `last-night.txt`. Before the
+agent has had a chat with a person: "Nothing to review yet: the agent has had no chat with a person in
+these days. Come back after one." (exit 0). With something to review, no `claude` command found and no `--ask-command`:
+"The review needs the `claude` command (install Claude Code and sign in) or --ask-command; neither
+was found." (exit 2). A night with nothing to review says so without looking for `claude`.
+Any other fault of the review: "review failed: " and the error's kind, never its text (exit 2). Other
+failures, such as no database at `--state-db`, exit 0. To stop it,
 create the file `STOPPED` in `--dir`; delete the file to let it run again. (It writes that file itself
 only for something a person must look at: one ask over 400,000 characters. The weekly cap is not such a
 thing: it waits.)
@@ -95,7 +102,7 @@ session it knew is gone (it keeps the latest start it has seen in `--dir/latest-
 night, the log line says which file and what is wrong with it, and the next run tries again.
 
 **Using its lessons in the check.** Run the counter with `--lessons-file` (next section), keep the
-lessons you agree with (`python -m satis_lessons review FILE`), and set the check's `lessons_file` to
+lessons you agree with (`python3.12 -m satis_lessons review FILE`), and set the check's `lessons_file` to
 that file. The check does not read the counter's own `review/` files. Each lesson carries the `tool` of the step
 the person corrected, read from the session record, so the default gate checks only calls of those tools.
 The `tool` field is always a list. A lesson about something the agent said (no tool was called), or one
@@ -147,13 +154,13 @@ that another tool can read and write the file without ours).
 
 - **Each night's new lessons are added as `proposed`, and each time you had to say one again is noted
   on it** (`said_again`). The log gets one line of counts.
-- **You say which are yours.** `python -m satis_lessons review FILE --dir <the counter's folder>` shows
+- **You say which are yours.** `python3.12 -m satis_lessons review FILE --dir <the counter's folder>` shows
   each proposed lesson, how often you said it and your own message it was read from, and asks keep or
   drop (`--list` only shows them; `--keep 3 5 --drop 4` asks nothing; `--sheet` prints them for
   your own agent to ask you once, see [`lesson-format.md`](lesson-format.md)). Kept: `"state": "kept"`.
   When you run the counter by hand and 3 or more lessons wait (or one was proposed over 14 days ago),
   its lines end with one sentence naming the `--sheet` command, at most once in 7 days; the log
-  gets the line `lessons: the sheet was suggested` (no text) so it can tell. Run from cron, it prints nothing.
+  gets the line `lessons: the sheet was suggested` (no text) so it can tell. Run from cron, it does not print this sentence.
   Dropped: `"state": "retired"`, and it is not proposed again. Until then no agent is given it. A
   file written by a version before 0.1.3 had the counter's lessons as kept with nobody's yes: they are
   not given either, and the next run sets them back to proposed and says so.
@@ -167,12 +174,12 @@ that another tool can read and write the file without ours).
   (`{"id": 41, "text": "Answer in one line unless I ask for more."}`) is a lesson like the others.
 - **Point the check at it** (`lessons_file`, same path) and your edits take effect at the next tool
   call: a retired lesson is no longer checked, a reworded one is what the check reads.
-- **Take them to another agent.** `python -m satis_lessons block FILE` prints the kept lessons as one
+- **Take them to another agent.** `python3.12 -m satis_lessons block FILE` prints the kept lessons as one
   plain block for an agent that only has an instructions or memory field. On our own agent, lessons
   that were only placed in the prompt changed a tool step far less often than the same lessons asked
   as a check (1 of 10 against 6 of 10; one agent, one person), so expect little of the block. It is
   what such agents allow.
-- `python -m satis_lessons check FILE` after a hand edit says by line what a reader would pass over
+- `python3.12 -m satis_lessons check FILE` after a hand edit says by line what a reader would pass over
   (it never prints a lesson's text).
 - Both commands run with this folder on `PYTHONPATH`, like the counter:
   `PYTHONPATH=/full/path/to/satis-lesson-check python3 -m satis_lessons check FILE` (any Python 3.9
@@ -198,6 +205,10 @@ how many of those were a mistake you had already corrected, the lessons that cam
 what the check saw, asked and flagged, what the add-on itself used, and (once counted, see below) what
 the agent itself cost. `--until YYYY-MM-DD` and
 `--days N` choose another period; `--json` gives the numbers; `--check-log` can be left out.
+What the add-on itself used counts the lessons placed in the agent's prompt by the same rule as
+`satis_counter.saved` (per session from the start log beside the check's log or `--starts-log`, else
+at most the block from `--lessons-file` in every call), and a closing line adds up all the add-on used,
+with its share of the agent's tokens when `--home` or `--state-db` is given. It claims no saving.
 `--home /full/path/to/.hermes` (or `--state-db FILE`) adds five lines
 of tokens from the agent's own database, counted as the token page counts them (by the
 database, so its total can differ from the cost lines, which read the log). Without it they are
@@ -212,7 +223,7 @@ dropped. The file is only read. If it cannot be read, the page says so in one li
 review's own numbers.
 
 A sample of the page, on made-up data: [`sample-receipt.txt`](sample-receipt.txt), or
-`python -m satis_counter.sample` (it is written by the same code, on a made-up folder it removes again).
+`python3.12 -m satis_counter.sample` (it is written by the same code, on a made-up folder it removes again).
 
 The page holds counts and dates only, so you can share it as it is. `--with-text` adds the words of
 the lessons that came back: that is content from your chats, so that page is for you. Two limits it
@@ -226,9 +237,17 @@ reads the agent's database read-only and its `agent.log*` files, and writes `cos
 `cost/coverage.json` into the counter's folder):
 
 ```sh
-PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.cost \
-  --dir /full/path/to/agent-counter --state-db /full/path/to/.hermes/state.db
+python3.12 -m satis_counter.cost --dir ~/agent-counter --state-db ~/.hermes/state.db
 ```
+
+Until then the receipt says "not counted yet" and prints this command. Whichever command makes the
+counter's folder (`cost`, `saved note`, `where --dir`, the counter itself) makes it readable by you
+only; a folder that is already there is left as it is.
+
+Run it from inside this folder. In a cron line, or from another folder, give the full paths:
+`PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.cost --dir
+/full/path/to/agent-counter --state-db /full/path/to/.hermes/state.db`. It needs no key and no model,
+and sends nothing.
 
 Then the receipt shows, for the two periods: all model calls; each class of call (your chats,
 scheduled jobs, sub-agents, one-shots, and the agent's own side calls such as background reviews and
@@ -247,16 +266,17 @@ them as you would want a reader to see them:
 
 What to know about it:
 
-- Both commands (`satis_counter.cost` and `satis_counter.receipt`) need Python 3.12 or later, like
-  the counter. On an older `python3` each prints one line saying so and exits with status 2; nothing
-  is read or written.
+- `satis_counter.receipt` needs Python 3.12 or later, like the counter; `satis_counter.cost` needs
+  3.11 or later, like the token page. On an older `python3` each prints one line saying so and exits
+  with status 2; nothing is read or written.
 - The files hold counts, model names and the names of your scheduled jobs, no message or reply. Job
   names are your words: the receipt prints them only with `--with-text` and never in `--json`.
 - A call's time and model are written only in the agent's log, and logs rotate. The file covers the
   days the log still holds; run the command nightly (after the counter, in the same cron line) and it
   keeps the days already counted.
 - It reads the log lines of the harness version named under "What it needs" on [`check.md`](check.md). If another version writes
-  them differently it says so and writes nothing.
+  them differently it says so and writes nothing. On an agent that has made no model call yet it says
+  "the agent has made no model call yet: nothing to count" and writes nothing.
 - Every session source that is not a scheduled job, a sub-agent, a board task or a one-shot is counted
   as a chat; `coverage.json` lists the sources counted so.
 - List prices are not your bill (a subscription, a discount). And a lower cost is not proof the work
@@ -283,6 +303,77 @@ something on the agent (a model, a shorter context):
   have rung only at about three times the earlier rate of corrections. So it can miss large
   rises, and no alarm is not proof the work stayed as good. It sees only what you corrected in a
   chat, as a model read it; not scheduled jobs, not a mistake you did not notice.
+
+### What a change to a scheduled job saved (early)
+
+A before/after count, not an experiment. When you change a scheduled job (a pre-check, a smaller
+model, a slower schedule, a shorter prompt, or you stop it), record it with the short id the token
+page printed for the job:
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.saved note \
+  --home ~/.hermes --dir /full/path/to/agent-counter --job a1b2c3d4 --what gate \
+  [--from satis|elsewhere] [--day YYYY-MM-DD] [--note TEXT]
+```
+
+It finds the job in the home's profiles as the token page does, brings the cost record up to date
+from that job's profile (so the days before the change are in it), and appends one line to
+`changes.jsonl` in the counter's folder. When the job is one of the token page's cuts now, `from` is
+`satis` and the line keeps what the page forecast ("saves N a day"); any other job is `elsewhere`
+with no forecast; `--from` says otherwise either way. A folder whose cost record was made from
+another profile is refused: give each agent a folder of its own. It prints the job by its short id,
+how many days of this job before the change the record holds (under 3 the page will say "not known") and the
+command to run in a week. Hermes homes only.
+
+Or write the line yourself. The file is yours:
+
+```json
+{"day": "2026-12-05", "job": "<the job's name as the cost record has it>", "what": "gate", "from": "satis", "note": "optional"}
+```
+
+`what` is one of `gate`, `model`, `schedule`, `prompt`, `stopped`, `other`. `from` is `satis` when a
+Satis page proposed the change and `elsewhere` for any other; in a line you write it has no default,
+so nothing is credited to Satis unless you write it. Then, after `satis_counter.cost` has run (or
+with `--home`, which brings the record up to date first):
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.saved \
+  --dir /full/path/to/agent-counter [--home ~/.hermes] [--before-days 14] [--until YYYY-MM-DD] \
+  [--check-log FILE] [--lessons-file FILE] [--place-sections 1] [--with-text] [--json] [--write]
+```
+
+For a job whose first change carries the page's forecast, one line sets it beside what was
+measured: the median a day the after days saved, over how many days, and how many were below every
+day before (with fewer than 3 days after: too few to compare). Two numbers side by side, no verdict.
+
+It reads `cost/runs.jsonl`, `cost/coverage.json`, `changes.jsonl` and the nightly review's
+`usage.jsonl`; it calls no model. For each changed job it prints its tokens and fires (runs) a day
+on up to 14 covered days before the first change (least, median, most), each day after it with the
+changes in force, and what each day saved against the before days' median (it can be negative).
+Without `--until` it stops the day before the record's last day, which the nightly count leaves
+a part of a day. The day of a change is in neither window; a second change on the same job is credited together with
+the first from its day on, never split. A job's before days start at its first day in the cost
+record (a job made halfway through the record did not run 0 times before it existed); with fewer
+than 3 of them the job is listed as "too few days before" and is in no sum. It counts the days below every before day apart: a day inside the before
+days' spread is not told from an ordinary day. The sums are split by where the changes came from
+(`satis`, `elsewhere`, or `both` when a job's changes in force include both). The last lines set the
+add-on's own use on the days credited to Satis against the saving, in three parts. The nightly
+review: its tokens, from `usage.jsonl`. The check: its asks before a tool call and about how many
+tokens their prompts held (from characters), from its log (`--check-log FILE`, its `log_file`
+setting). The placed lessons: at most the characters of the block the add-on builds from your lesson
+file as it is today (`--lessons-file FILE`; `--place-sections 2` when you place two sections), as
+tokens, times the agent's model calls on those days in the cost record (auxiliary calls left out).
+That is an upper bound: after a session's first call the block is mostly read from the cache, and
+the file may have held fewer lessons then. A part whose file is not given or cannot be read is "not
+known"; so are the placed lessons when the cost record holds no call of the agent on those days ("no
+cost record for these days yet: run `cost` first"), never a count of 0. The receipt follows the same
+rule. The net line is the saving less the parts that are known; when a part is not known it says
+so and names it. The check's answers are not counted: its log does not record them.
+
+What it does not say: that the change caused the drop (a job's work varies from day to day, and
+nothing was held back to compare), money (tokens only; a model change shows as tokens), or that the
+work stayed as good. Jobs are `j1`, `j2`, ... unless you add `--with-text`. `--write` keeps
+`saved/days.jsonl`, one line per job and day after a change, readable by you only.
 
 ### Where the tokens went
 
@@ -343,7 +434,10 @@ screen (about 50 lines) of 100 characters:
    whole window, and nothing is offered whose spend in those days is about zero (under 1% of the
    home's tokens a day). First, a live job with at least 10 runs in the window of which at least 80%
    said nothing (add a pre-check, or tighten the one it has), with the tokens a day its silent runs
-   took and how many of its runs said nothing, both in the last 3 days; largest first. A job that
+   took and how many of its runs said nothing, both in the last 3 days; largest first. The page
+   cannot know which kind of job it is: where only the model can tell (it searches and judges
+   itself), a pre-check cannot help, and the line says so: run the job less often, or name the
+   sources it should read. A job that
    ran on fewer than 2 of those days is not given "a day": its saving is said per run, with how many
    runs and on how many days. Then the live job that takes the most tokens a day now (one that runs
    daily; not one named above, not one that mostly fails), as a trade with no saving figure: what it
@@ -398,24 +492,31 @@ A sample, on made-up data (three profiles, one whose database cannot be read, an
 
 ```
 Where the tokens went: 10 days, 2026-12-01 to 2026-12-10 (the agents' own record)
-Refused now: agent 2 on plan plan-b: 30 refused calls in the last 24 hours, the last 1 hour ago.
+Refused now: agent 2 on plan plan-b: 30 refused calls in the last 24 hours, latest 1 hour ago.
   2 tasks on the task board were started 30 times in the last 24 hours (about every 7 minutes);
     every start was refused.
   Scheduled jobs that failed in the last 24 hours: job 9a9a9a9a (6 of 6 runs failed).
   Tell whoever runs this machine: block these 2 tasks and pause this job until the plan resets.
     (The page cannot write the command to pause the job.)
-  For that person: hermes kanban block t_0b0b0b01; hermes kanban block t_0b0b0b02
+  For that person:
+    hermes kanban block t_0b0b0b01
+    hermes kanban block t_0b0b0b02
   To undo once the plan answers again (a weekly limit can take days; until then these stay stopped,
-    and nothing restarts them by itself): hermes kanban unblock t_0b0b0b01 t_0b0b0b02
-Refused now: agent 1 on plan plan-a: 12 refused calls in the last 24 hours, the last 4 hours ago.
+    and nothing restarts them by itself):
+    hermes kanban unblock t_0b0b0b01 t_0b0b0b02
+Refused now: agent 1 on plan plan-a: 12 refused calls in the last 24 hours, latest 4 hours ago.
   3 tasks on the task board were started 12 times in the last 24 hours (about every 7 minutes);
     every start was refused.
   Scheduled jobs that failed in the last 24 hours: job e6e6e6e6 (2 of 2 runs failed).
   Tell whoever runs this machine: block these 3 tasks and pause this job until the plan resets.
-  For that person: hermes kanban block t_0a0a0a01; hermes kanban block t_0a0a0a02; hermes kanban
-    block t_0a0a0a03; hermes cron pause e6e6e6e6e6e6
+  For that person:
+    hermes kanban block t_0a0a0a01
+    hermes kanban block t_0a0a0a02
+    hermes kanban block t_0a0a0a03
+    hermes cron pause e6e6e6e6e6e6
   To undo once the plan answers again (a weekly limit can take days; until then these stay stopped,
-    and nothing restarts them by itself): hermes kanban unblock t_0a0a0a01 t_0a0a0a02 t_0a0a0a03;
+    and nothing restarts them by itself):
+    hermes kanban unblock t_0a0a0a01 t_0a0a0a02 t_0a0a0a03
     hermes cron resume e6e6e6e6e6e6
 Not read: agent 3. The reasons are under --all.
 
@@ -431,8 +532,11 @@ Tokens a day by plan over the last 3 days, and who asked for them (M = million, 
 What could be cut, from the last 3 days (tokens a day):
   1. Saves 600k a day (last 3 days). A job of agent 1 (id a1a1a1a1) said nothing in 36 of 36 runs
      in the last 3 days. Once agent 1's plan resets, ask it to add a pre-check to this job so it
-     wakes the model only when there is something to say.
-     Try it in shadow first: it stops no run and logs which it would skip (satis_counter.shadow).
+     wakes the model only when there is something to say. If only the model can tell (it searches
+     and judges itself), a pre-check cannot help: run the job less often, or name the sources it
+     should read.
+     Try it in shadow first (it stops no run), with your pre-check script in place of YOUR_CHECK.py:
+       python3.12 -m satis_counter.shadow wrap --job a1a1a1a1a1a1 --check YOUR_CHECK.py --out satis_shadow_a1a1a1a1.py
   2. Saves 100k a day (last 3 days). A job of agent 1 (id b3b3b3b3) said nothing in 3 of 3 runs in
      the last 3 days. Its pre-check lets these runs through: once agent 1's plan resets, ask it to
      tighten it.
@@ -447,27 +551,33 @@ Said nothing: a scheduled run that ended with the agent's "nothing to report" ma
 Refused call: a call a plan turned away (HTTP 429); the retries of one call count once.
 The rest (every job, each agent, this add-on's share, what the page does not know): --all
 ```
-A sample on two made-up agents: [`sample-where.txt`](sample-where.txt), or `python -m satis_counter.where --sample`.
+A sample on two made-up agents: [`sample-where.txt`](sample-where.txt), or `python3.12 -m satis_counter.where --sample`.
+
+**After you cut something.** Record the change the day you make it, with the short id this page printed
+for the job: `saved note --job <short id> --what gate` ([the command](#what-a-change-to-a-scheduled-job-saved-early)).
+A week later `saved` sets the days after the change beside the days before it.
 
 ### A pre-check in shadow (early)
 
 Before a pre-check stops runs, you can check it does not stop the ones that say something. In
 shadow, a wrapper runs your pre-check at every tick, writes down what it would have done and wakes
-the model anyway: it stops no run. Past runs cannot be replayed, so the record builds from now on.
+the model anyway: it stops no run. Past runs cannot be replayed, so the record builds from now on. With your own job id, pre-check and folder in place of these made-up ones:
 
 ```sh
-python -m satis_counter.shadow wrap --job <job id> --check <your pre-check> --out <folder>/satis_shadow_<name>.py
-python -m satis_counter.shadow report --log <folder>/satis_shadow.jsonl --audit <the job's cron/usage_audit.jsonl>
+python3.12 -m satis_counter.shadow wrap --job 8e41d06c2b5a --check ~/prechecks/digest.py --out ~/prechecks/satis_shadow_digest.py
+python3.12 -m satis_counter.shadow report --log ~/prechecks/satis_shadow.jsonl --audit ~/.hermes/cron/usage_audit.jsonl
 ```
 
 The wrapper's file must be named `satis_shadow_<name>.py`: that is how the token page tells it from a
-pre-check. Set the job's script to its full path to start, and back to stop. Each tick adds one line
+pre-check. Set the job's script to its full path to start (`wrap` prints it), and back to stop. Each tick adds one line
 to the shadow log: `ts`, `job`, `would_wake`, `reason`, `ms`. Never the pre-check's output, a name
 or a path. The report sets each tick against the run that followed it and gives a fixed verdict:
 under 20 ticks paired with a run, or under 3 runs that said something, it is too early to say; if it
 would have silenced any run that said something, do not switch it on; otherwise it is safe on that
 record, and you point the job's script at your pre-check instead of the wrapper. The token page
-takes `--shadow-log` to show the same verdict under its cuts.
+takes `--shadow-log` to show the same verdict under its cuts. Before the first tick the report says
+"no tick yet: set the job's script to the wrapper first"; ticks that span under a day are "within one
+day".
 
 Not shown on a real harness yet.
 
@@ -485,7 +595,7 @@ Names (`name`) only with `--with-text`, absent otherwise. Ids are the page's sho
 page's numbers; token counts are whole numbers. Within `satis.where/1` keys are only added. A key renamed or removed makes `satis.where/2`.
 ### A starter pre-check (early)
 
-`python -m satis_counter.shadow starter` writes a pre-check for you: one small Python file that
+`python3.12 -m satis_counter.shadow starter` writes a pre-check for you: one small Python file that
 asks before each run of a job "has what this job looks at changed since its last run?" and lets
 the model sleep only when the answer is surely no. Three kinds:
 
@@ -495,7 +605,7 @@ the model sleep only when the answer is surely no. Three kinds:
   changed, three levels deep, at most 5,000 entries. Contents are not read.
 - `--kind hours --between 08:00-18:00 [--tz Europe/Paris]`: wakes only between those times.
 
-When in doubt it wakes: the first run, a failure, a timeout, too many files, an unknown zone.
+When in doubt it wakes: the first run (for `command` and `files`), a failure, a timeout, too many files, an unknown zone.
 `FILE.state` beside it keeps a fingerprint and a time, never the output or a file name. These
 three cover one case: nothing changed, so there is nothing to say. A job whose reason to speak
 is the model's own judgment (is this worth telling?) cannot be pre-checked this way. Run the
@@ -505,6 +615,7 @@ file in shadow first (above). Not shown on a real harness yet.
 
 The counter can also read the sessions Claude Code stores, instead of the Hermes database. Same
 counting, same files in the counter's folder, same receipt. Read this section before the first run.
+On this folder pass `--agent claude-code` to the receipt too: it then counts the lessons of that label.
 
 **What it reads.** Claude Code keeps one folder a project (under `~/.claude/projects/` on a default
 setup), with one file a session. The counter reads only the folders you name with `--projects`, only the
@@ -597,6 +708,11 @@ PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_co
   --reader claude-code --projects /full/path/to/one/project/folder [--days 14] [--to DAY]
 ```
 
+`--projects` takes project folders: Claude Code keeps one for each project, all of them in one
+projects folder. For all of them at once, give that folder with `/*` after it, in quotes
+(`--projects '<your Claude Code projects folder>/*'`). Given the projects folder itself, it reads
+nothing and says in one line how many project folders it holds (exit 2).
+
 It reads token counts only, from the folders you name (none by default), read-only; helper agents'
 own files only with `--helper-usage`. The page prints the tokens in the days and a day, the split by
 kind (fresh input, written to cache, read from cache, output), by model, sub-agents against the main
@@ -632,7 +748,7 @@ Claude Code sessions yet.
 
 ### If you also use Claude Code: giving it your lessons (early)
 
-The folder holds two hook commands for Claude Code, `python -m satis_claude_code session-start` and
+The folder holds two hook commands for Claude Code, `python3.12 -m satis_claude_code session-start` and
 `pre-tool`. The first places your kept lessons at the start of each session, from the same lesson
 file; the second gives a planned tool call a second look, watch-only by default. Settings to paste,
 what they do not do, and what has been tried (one real session) are on their own page:
@@ -648,9 +764,9 @@ leaves behind are on the same page, under "Install as a plugin".
 
 A second file you own, beside the lesson file: one sentence an entry, a preference or a fact
 (`satis-about/1`; contract and commands: [`about-format.md`](about-format.md)). Only you add entries
-(`python -m satis_lessons.about add FILE "I like short answers."`); no review and no agent writes
+(`python3.12 -m satis_lessons.about add FILE "I like short answers."`); no review and no agent writes
 there. **Today only the Claude Code hook places it** (`session-start --about-file`). The Hermes
-plugin does not: on Hermes you paste the output of `python -m satis_lessons.about block FILE`
+plugin does not: on Hermes you paste the output of `python3.12 -m satis_lessons.about block FILE`
 yourself. The file goes into an agent's instructions and so to its model provider; the page lists
 what must never be in it.
 
@@ -660,5 +776,5 @@ session starts the agent was given entries, and how many of your preferences you
 It never says an entry was followed: given, and what you had to say anyway, is all that can be
 counted. The receipt's days end yesterday, and it needs a counter folder with a finished night. For
 today's session starts, or if Claude Code is the only agent you use,
-`python -m satis_lessons.about summary FILE --starts /your/folder/claude-code-check/starts.jsonl`
+`python3.12 -m satis_lessons.about summary FILE --starts /your/folder/claude-code-check/starts.jsonl`
 prints the same lines for the 7 days ending today, with no counter at all.

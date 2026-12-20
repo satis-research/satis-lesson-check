@@ -1,6 +1,6 @@
 """A sample of the page "Where the tokens went" on made-up data, before you point it at your agent.
 
-    python -m satis_counter.where --sample [--with-text]
+    python3.12 -m satis_counter.where --sample [--with-text]
 
 It writes a small made-up Hermes home into a temporary folder (two agents that do not exist: chats, a
 task board, a sub-agent, scheduled jobs, a plan that refuses calls), runs the real page on it, prints
@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import sys
 
-if __name__ == "__main__" and sys.version_info < (3, 12):
+if __name__ == "__main__" and sys.version_info < (3, 11):
     sys.stderr.write(
-        "satis_counter.where_sample: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "satis_counter.where_sample: not run: Python %d.%d; this command needs 3.11 or later "  # noqa: UP031
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.where_sample ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -36,7 +37,7 @@ DAYS = 10
 WORD = "made-up"
 HEADER = (
     "A SAMPLE ON MADE-UP DATA. No agent and no person is behind these numbers: they were invented\n"
-    "to show the page, they are not a result. Printed by `python -m satis_counter.where --sample`\n"
+    "to show the page, they are not a result. Printed by `python3.12 -m satis_counter.where --sample`\n"
     "with the page's own code, on two made-up agents in a folder it removes again.\n"
 )
 
@@ -53,25 +54,49 @@ END = datetime(2026, 12, 11).timestamp()
 class Profile:
     """One made-up profile of a Hermes home."""
 
-    def __init__(self, folder: Path, word: str = "PRIVATE"):
+    def __init__(self, folder: Path, word: str = "PRIVATE", calls: bool = False, job_titles: bool = False):
+        """`calls` (default off): `write` also logs a successful `API call #N:` line for each model call
+        the database records for a session (its own usage rows, not the auxiliary ones), as Hermes
+        logs them and `cost` reads them. Off, the log holds only the refused calls. `job_titles` (default
+        off; with `calls` only): a scheduled run's session is titled "<job name> · run N"."""
         self.folder = folder
         self.word = word
+        self.calls = calls
+        self.job_titles = calls and job_titles
         self.sessions, self.usage, self.admissions, self.replies = [], [], [], []
         self.jobs, self.fires, self.log = [], [], []
+        self.runs = {}  # a scheduled run's session id: (job id, n)
+        self.messages = []
         self.audit = True
 
-    def session(self, sid, source, t, plan="plan-a", parent=None, totals=(0, 0, 0, 0)):
+    def session(self, sid, source, t, plan="plan-a", parent=None, totals=(0, 0, 0, 0), created=None):
+        """One session row; `created` is its `created_source` (NULL unless given), as Hermes stores it."""
         title, model = f"{self.word}-TITLE", f"{self.word}-MODEL"
-        self.sessions.append((sid, source, parent, t, plan, title, model, *totals))
+        self.sessions.append(
+            (sid, source, parent, t, plan, title, model, *totals, created, f"{self.word}-PROMPT-HASH")
+        )
 
     def use(self, sid, task, plan, inp, cr, cw, out, last, first=None, calls=1):
         first = last if first is None else first
         self.usage.append((sid, f"{self.word}-MODEL", plan, task, calls, inp, out, cr, cw, 7, first, last))
 
-    def chat(self, sid, source, t, plan, tokens, task=""):
-        """A session with one usage row of `tokens`: a tenth fresh input, the rest cache reads."""
+    def chat(self, sid, source, t, plan, tokens, task="", talk=True):
+        """A session with one usage row of `tokens`: a tenth fresh input, the rest cache reads. With
+        `talk` (the default) it also holds a short made-up exchange with a person, who corrects the
+        agent once, so a nightly review has a night to read; `talk=False` writes no message."""
         self.session(sid, source, t, plan)
         self.use(sid, task, plan, tokens // 10, tokens - tokens // 10, 0, 0, t)
+        if talk:
+            w = self.word
+            for k, (role, text) in enumerate(
+                (
+                    ("user", f"{w}-CHAT tidy the notes folder"),
+                    ("assistant", f"{w}-CHAT reading the notes folder now"),
+                    ("user", f"{w}-CHAT no: never touch the notes, use the archive"),
+                    ("assistant", f"{w}-CHAT sorry, I will use the archive"),
+                )
+            ):
+                self.messages.append((sid, role, text, t + 10 * (k + 1)))
 
     def job(self, job_id, *, name=None, prompt=None, enabled=True, state="scheduled",
             kind="interval", script=None, no_agent=False):  # fmt: skip
@@ -88,6 +113,7 @@ class Profile:
         """One scheduled run: its session, admission row, usage row and line in the per-fire file."""
         sid = f"cron-{job_id}-{n}"
         self.session(sid, "cron", t, plan)
+        self.runs[sid] = (job_id, n)
         self.admissions.append((f"cron:{job_id}:{n:04x}", "cron-owner", sid))
         self.use(sid, "", plan, tokens // 10, tokens - tokens // 5, tokens // 10, 0, t)
         self.fires.append(
@@ -116,13 +142,55 @@ class Profile:
                 f"model={self.word}-MODEL summary=HTTP 429: {self.word} usage limit reached\n"
             )
 
+    def call_lines(self) -> list[str]:
+        """The successful call lines for the sessions' own usage rows: one per call the row counts, its
+        session id in the brackets, timestamps a second apart from the row's first call (inside that
+        day), and `in`, `out`, cache read and cache write that add up to the row's numbers."""
+        lines, numbered = [], {}
+        for sid, model, plan, task, n, inp, out, cr, cw, _r, first, _last in sorted(
+            self.usage, key=lambda u: (u[10], u[0])
+        ):
+            if task or not n:
+                continue
+            day_end = datetime.combine(datetime.fromtimestamp(first).date(), datetime.max.time()).timestamp()
+            for k, (i, o, r, w) in enumerate(zip(*(_split(v, n) for v in (inp, out, cr, cw)), strict=True)):
+                numbered[sid] = numbered.get(sid, 0) + 1
+                stamp = datetime.fromtimestamp(min(first + k, day_end)).strftime("%Y-%m-%d %H:%M:%S")
+                prompt = i + r + w
+                lines.append(
+                    f"{stamp},111 INFO [{sid}] agent.conversation_loop: API call #{numbered[sid]}: "
+                    f"model={model} provider={plan} in={prompt} out={o} total={prompt + o} latency=1.5s "
+                    f"cache={r}/{prompt} ({round(100 * r / prompt) if prompt else 0}%) write={w}\n"
+                )
+        return lines
+
+    def titled(self) -> list[tuple]:
+        """The session rows to write. With `job_titles`, a scheduled run's session is titled as Hermes titles
+        it, "<job name> · run N", so the cost record names each job; else as `session` wrote it."""
+        if not self.job_titles:
+            return self.sessions
+        names = {job["id"]: job["name"] for job in self.jobs}
+        rows = []
+        for row in self.sessions:
+            job_id, n = self.runs.get(row[0], (None, 0))
+            if job_id in names:
+                row = (*row[:5], f"{names[job_id]} · run {n}", *row[6:])
+            rows.append(row)
+        return rows
+
     def write(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.folder / "state.db")
         db.execute(
             "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, "
             "started_at REAL NOT NULL, billing_provider TEXT, title TEXT, model TEXT, input_tokens INTEGER, "
-            "output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER)"
+            "output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, "
+            "created_source TEXT, system_prompt_hash TEXT)"
+        )
+        db.execute("CREATE TABLE system_prompts (hash TEXT PRIMARY KEY, prompt TEXT)")
+        db.execute(
+            "INSERT INTO system_prompts VALUES (?, ?)",
+            (f"{self.word}-PROMPT-HASH", f"{self.word}-SYSTEM-PROMPT You are a helpful agent."),
         )
         db.execute(
             "CREATE TABLE session_model_usage (session_id TEXT, model TEXT, billing_provider TEXT, "
@@ -133,14 +201,21 @@ class Profile:
         db.execute(
             "CREATE TABLE session_admissions (request_id TEXT, principal_id TEXT, target_session_id TEXT)"
         )
-        db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT)")
-        db.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self.sessions)
+        db.execute(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+            "tool_calls TEXT, timestamp REAL, compacted INTEGER DEFAULT 0, "
+            "_compressed_summary INTEGER DEFAULT 0, display_kind TEXT)"
+        )
+        db.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self.titled())
         db.executemany(
             "INSERT INTO session_model_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self.usage
         )
         db.executemany("INSERT INTO session_admissions VALUES (?, ?, ?)", self.admissions)
         db.executemany(
             "INSERT INTO messages (session_id, role, content) VALUES (?, 'assistant', ?)", self.replies
+        )
+        db.executemany(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)", self.messages
         )
         db.commit()
         db.close()
@@ -151,13 +226,22 @@ class Profile:
                 "".join(json.dumps(f) + "\n" for f in self.fires)
             )
         (self.folder / "logs").mkdir(exist_ok=True)
-        (self.folder / "logs" / "agent.log").write_text("".join(self.log))
+        log = self.log if not self.calls else sorted(self.log + self.call_lines(), key=lambda line: line[:23])
+        (self.folder / "logs" / "agent.log").write_text("".join(log))
 
 
-def write(home: Path) -> None:
-    """Write the made-up home: the home's own profile and one more, `sample-bot`."""
+def _split(total: int, n: int) -> list[int]:
+    """`total` in `n` whole parts that add up to it (the first parts one larger when it does not divide)."""
+    return [total // n + (k < total % n) for k in range(n)]
+
+
+def write(home: Path, *, calls: bool = False, job_titles: bool = False) -> None:
+    """Write the made-up home: the home's own profile and one more, `sample-bot`. With `calls` (default
+    off) each profile's log also holds a successful call line for each model call of its sessions; with
+    `job_titles` too, each scheduled run's session is titled "<job name> · run N" as Hermes titles it, so
+    the cost record names each job (off, every session keeps its made-up title, as before)."""
     WATCH, BRIEF, DIGEST, ALERT = "8e41d06c5a2f", "3f9c2a7d10b4", "c27b9e3f4d18", "5d0a6b1e92c7"
-    main = Profile(home, word=WORD)
+    main = Profile(home, word=WORD, calls=calls, job_titles=job_titles)
     for day in range(1, 11):
         main.chat(f"chat-{day}", "telegram", _at(day, 19), "plan-a", 400_000)
         main.fire(BRIEF, _at(day, 7), 80_000, "said" if day == 5 else "silent", day)
@@ -174,7 +258,7 @@ def write(home: Path) -> None:
              script="made-up-check.py")  # fmt: skip
     main.job(DIGEST, name="news-digest", prompt="made-up prompt: the news digest")
     main.write()
-    bot = Profile(home / "profiles" / "sample-bot", word=WORD)
+    bot = Profile(home / "profiles" / "sample-bot", word=WORD, calls=calls, job_titles=job_titles)
     for day in range(1, 11):
         bot.chat(f"cli-{day}", "cli", _at(day, 14), "plan-b", 200_000)
     bot.job(ALERT, name="price-alert", prompt="made-up prompt: the price alert")

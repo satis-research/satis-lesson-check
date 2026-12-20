@@ -1,9 +1,9 @@
 A SAMPLE ON MADE-UP DATA. No agent and no person is behind these numbers: they were invented
-to show the page, they are not a result. Printed by `python -m satis_counter.where --sample`
+to show the page, they are not a result. Printed by `python3.12 -m satis_counter.where --sample`
 with the page's own code, on two made-up agents in a folder it removes again.
 
 Where the tokens went: 10 days, 2026-12-01 to 2026-12-10 (the agents' own record)
-Refused now: agent 2 on plan plan-b: 9 refused calls in the last 24 hours, the last 2 hours ago.
+Refused now: agent 2 on plan plan-b: 9 refused calls in the last 24 hours, latest 2 hours ago.
   Scheduled jobs that ran in the last 24 hours: job 5d0a6b1e (6 runs).
   Tell whoever runs this machine: pause this job until the plan resets. Or ask agent 1 to do it.
     (The command to pause the job names agent 2's profile: run this page with --with-text to see
@@ -20,8 +20,10 @@ Tokens a day by plan over the last 3 days, and who asked for them (M = million, 
 What could be cut, from the last 3 days (tokens a day):
   1. Saves 440k a day (last 3 days). A job of agent 1 (id 8e41d06c) said nothing in 33 of 36 runs
      in the last 3 days. Ask agent 1 to add a pre-check to this job so it wakes the model only when
-     there is something to say.
-     Try it in shadow first: it stops no run and logs which it would skip (satis_counter.shadow).
+     there is something to say. If only the model can tell (it searches and judges itself), a
+     pre-check cannot help: run the job less often, or name the sources it should read.
+     Try it in shadow first (it stops no run), with your pre-check script in place of YOUR_CHECK.py:
+       python3.12 -m satis_counter.shadow wrap --job 8e41d06c5a2f --check YOUR_CHECK.py --out satis_shadow_8e41d06c.py
   2. Saves 80k a day (last 3 days). A job of agent 1 (id 3f9c2a7d) said nothing in 3 of 3 runs in
      the last 3 days. Its pre-check lets these runs through: ask agent 1 to tighten it.
   3. A trade, not a saving: a job of agent 1 (id c27b9e3f), the largest routine job, takes 120k

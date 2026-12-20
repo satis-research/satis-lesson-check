@@ -5,9 +5,22 @@ page, [`README.md`](README.md); the counter and the weekly page are on [`counter
 
 ## What it needs
 
+Installing the copied folder: Hermes Agent 0.21.6 or later (by its manifest and the harness's
+source; not run there). Tested on Hermes 0.23.6. On 1.0.8 (2026-12-20) the install and settings
+steps were checked; a check verdict was not (it needs a model). Verdicts so far: only on 0.23.6; from a local model on scratch homes, and on
+2026-12-14 the first 3 from a hosted provider, on one real agent ([counts](check.md#what-it-needs)).
+On a gateway serving several profiles, 0.1.9 and earlier failed every check ([fixed in
+0.1.10](check.md#when-the-log-shows-model_error); a run on a scratch gateway with two profiles
+passed, and that real agent's checks work since the update). A copied folder needs nothing more:
+`hermes plugins adopt` is for a git clone and says "nothing to adopt" here. Hermes 0.23 refuses a
+model with a context under 64K for its own agent loop (it matters with a small local model). The
+plugin declares no capability and needs none
+([`check.md`](check.md#capabilities-hermes-023-and-later)).
+
 - Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; the manifest says
   so as `requires_hermes`; that floor comes from the manifest and the harness's source and was not
-  run). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: [When the log shows `model_error`](#when-the-log-shows-model_error)); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. On 2026-12-14 that real agent (Hermes 0.23.6, one gateway serving several profiles, a hosted provider) was updated to 0.1.10: its check log since the update has 19 rows, 16 `gate_skip` (a step the check does not look at), 3 verdicts (all `same`) and no `model_error`. Those 3 are the only verdicts seen from a hosted provider so far.
+  run). Tested on Hermes 0.23.6. On 1.0.8 (2026-12-20) the install and settings steps were checked;
+  a check verdict was not (it needs a model). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: [When the log shows `model_error`](#when-the-log-shows-model_error)); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. On 2026-12-14 that real agent (Hermes 0.23.6, one gateway serving several profiles, a hosted provider) was updated to 0.1.10: its check log since the update has 19 rows, 16 `gate_skip` (a step the check does not look at), 3 verdicts (all `same`) and no `model_error`. Those 3 are the only verdicts seen from a hosted provider so far.
   Hermes 0.23 refuses a model with a context under 64K for its own agent loop: the harness's
   rule, not the check's; it matters if you run a small local model.
 - Python 3.10 or later (the harness's own). Standard library only; nothing to install.
@@ -166,6 +179,16 @@ calls take the places first, the most recently said first, and lessons about rep
 left (before 0.1.8 the 12 most recently said won, whatever their kind). A file whose kept lessons
 are all about replies never makes it run under the default gate. `dry_run.py` (front page, step 2)
 tells you which of these you have before anything is spent.
+
+What `dry_run.py` exits with, so a script can tell the results apart:
+
+- **0:** a call of the tool you named would be checked; with `--gate-report`, the report was printed.
+- **1:** a call of that tool would run unchecked: no lesson file, a file it cannot read or whose
+  format is not `satis-lessons/1`, no kept lesson, or `gate_skip` (no carried lesson names the tool).
+  The counts above it are still right: this is the result, not a fault. Also 1, with one line, on a
+  Python older than 3.10.
+- **2:** with `--gate-report`, the lesson file or the labelled file cannot be read, or the lesson file
+  is not a `satis-lessons/1` file; or an option it does not take or a value it refuses (its usage line says which).
 
 At most 3 checks a turn and 40 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
 2,500 input tokens at the default history, so the daily limit is about 100,000 input tokens at

@@ -1,8 +1,8 @@
 """A pre-check in shadow: run a job's pre-check at every tick, write down its verdict, stop no run.
 
-    python -m satis_counter.shadow wrap --job ID --check FILE --out FILE [--log FILE]
-    python -m satis_counter.shadow report --log FILE --audit FILE [--job ID] [--days N]
-    python -m satis_counter.shadow starter --kind {command,files,hours} --out FILE [options]
+    python3.12 -m satis_counter.shadow wrap --job ID --check FILE --out FILE [--log FILE]
+    python3.12 -m satis_counter.shadow report --log FILE --audit FILE [--job ID] [--days N]
+    python3.12 -m satis_counter.shadow starter --kind {command,files,hours} --out FILE [options]
 
 `wrap` writes a small wrapper (`satis_shadow_<name>.py`, standard library only). Set as the job's
 script, it runs the person's pre-check at every tick, appends one line to the shadow log (`ts`, `job`,
@@ -22,7 +22,8 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
     # (everything below needs 3.12 or later).
     sys.stderr.write(
         "satis_counter.shadow: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.shadow ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -32,6 +33,7 @@ import collections
 import json
 import os
 import re
+import shlex
 import textwrap
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,7 +57,7 @@ WIDTH = 100
 #: run on any Python from 3.8 on (the harness's `python3`), so it stays plain.
 WRAPPER = """#!/usr/bin/env python3
 # satis_counter.shadow wrapper: it stops no run
-# Written by `python -m satis_counter.shadow wrap`. At every tick it runs the job's pre-check, appends
+# Written by `python3.12 -m satis_counter.shadow wrap`. At every tick it runs the job's pre-check, appends
 # one line to the shadow log (time, job id, what the pre-check would have done, why, how long it
 # took) and then wakes the model anyway. The pre-check's output is never written anywhere.
 import json
@@ -157,7 +159,9 @@ WRITTEN = (
     "The shadow wrapper for job {job} is written. At every tick it runs your pre-check, writes down\n"
     "what it would have done and wakes the model anyway: it stops no run.\n"
     "To start, set the job's script to the wrapper's full path (ask your agent to); to stop, set it back.\n"
-    "Later: python -m satis_counter.shadow report --log LOG --audit <the job's cron/usage_audit.jsonl>\n"
+    "  {wrapper}\n"
+    "Later, with the job's cron/usage_audit.jsonl in place of AUDIT_FILE:\n"
+    "  python3.12 -m satis_counter.shadow report --log {log} --audit AUDIT_FILE --job {full}\n"
 )
 
 
@@ -202,7 +206,14 @@ def wrap(args: argparse.Namespace) -> int:
         raise ShadowError("--out exists already: choose another name") from None
     except OSError as error:
         raise ShadowError(f"the wrapper could not be written ({type(error).__name__})") from None
-    print(WRITTEN.format(job=args.job[:8]), end="")
+    # the log is the person's own file, printed on their own screen as the command they will run
+    # the wrapper's own path too: the person gave it, and it goes to their own terminal only
+    print(
+        WRITTEN.format(
+            job=args.job[:8], wrapper=shlex.quote(str(out)), log=shlex.quote(str(log)), full=args.job
+        ),
+        end="",
+    )
     return 0
 
 
@@ -386,9 +397,10 @@ def report_lines(
     )
     for j in order:
         t = tally(by_job[j], [run for run in runs if run["job"] == j])
+        span = t["last"] - t["first"] if t["first"] is not None else 0.0
+        over = "within one day" if span < 86400 else f"over {t['days']:.1f} days"
         out += wrapped(
-            f"job {j[:8]}: {_n(t['ticks'], 'tick')} in shadow over {t['days']:.1f} days; "
-            f"{t['paired']:,} paired with a run.",
+            f"job {j[:8]}: {_n(t['ticks'], 'tick')} in shadow {over}; {t['paired']:,} paired with a run.",
             "",
             "  ",
         )
@@ -411,8 +423,11 @@ def report(args: argparse.Namespace) -> int:
         raise ShadowError("--job takes a job id (letters, digits, - and _, up to 64)")
     if args.days is not None and not 1 <= args.days <= 3660:
         raise ShadowError("--days takes a whole number from 1 to 3660")
+    log = Path(args.log).expanduser()
+    if not log.exists() and not log.is_symlink():
+        raise ShadowError("no tick yet: set the job's script to the wrapper first")
     try:
-        ticks, bad_ticks = read_log(Path(args.log).expanduser())
+        ticks, bad_ticks = read_log(log)
     except (OSError, UnicodeDecodeError):
         raise ShadowError("the shadow log cannot be read") from None
     try:

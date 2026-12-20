@@ -1,6 +1,6 @@
 """A sample of the weekly receipt on made-up data: see the page before you install anything.
 
-    python -m satis_counter.sample
+    python3.12 -m satis_counter.sample
 
 It writes a made-up counter folder into a temporary folder (three weeks of an agent that does not
 exist: stretches of work, corrections, lessons, the check's log in watch-only mode, the add-on's
@@ -18,7 +18,8 @@ import sys
 if __name__ == "__main__" and sys.version_info < (3, 12):
     sys.stderr.write(
         "satis_counter.sample: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.sample ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -36,7 +37,7 @@ GROUP = "sample-agent"
 HEADER = (
     "A SAMPLE ON MADE-UP DATA. No agent and no person is behind these numbers: they were invented\n"
     "to show the page, they are not a result, and the fall between the two weeks promises nothing.\n"
-    "Printed by `python -m satis_counter.sample` with the receipt's own code.\n"
+    "Printed by `python3.12 -m satis_counter.sample` with the receipt's own code.\n"
 )
 #: One stretch of work: (days before UNTIL, corrections, of them a kept lesson said again: its id).
 #: Three weeks: the oldest gives the lessons, the middle is "the 7 days before", the last is the week.

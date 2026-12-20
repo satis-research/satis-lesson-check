@@ -1,8 +1,8 @@
 """A starter pre-check a person does not have to write.
 
-    python -m satis_counter.shadow starter --kind command --command TEXT --out FILE [--force]
-    python -m satis_counter.shadow starter --kind files --path FILE_OR_FOLDER [--path ...] --out FILE
-    python -m satis_counter.shadow starter --kind hours --between HH:MM-HH:MM [--tz NAME] --out FILE
+    python3.12 -m satis_counter.shadow starter --kind command --command TEXT --out FILE [--force]
+    python3.12 -m satis_counter.shadow starter --kind files --path FILE_OR_FOLDER [--path ...] --out FILE
+    python3.12 -m satis_counter.shadow starter --kind hours --between HH:MM-HH:MM [--tz NAME] --out FILE
 
 It writes one small standard-library Python script that asks before each run of a job "has what this
 job looks at changed since its last run?" and prints `{"wakeAgent": false}` only when the answer is
@@ -19,7 +19,8 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
     # (everything below needs 3.12 or later).
     sys.stderr.write(
         "satis_counter.shadow starter: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.starter ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -41,7 +42,7 @@ MARKER = re.compile(r"__(?:KIND_WORD|KIND|COMMAND|PATHS|BETWEEN|TZ|STATE|FOLDER)
 #: harness's `python3`), so it stays plain.
 TEMPLATE = """#!/usr/bin/env python3
 # satis_counter starter pre-check (kind: __KIND_WORD__): when in doubt it wakes the model
-# Written by `python -m satis_counter.shadow starter`. Before each run of a job it asks "has what this
+# Written by `python3.12 -m satis_counter.shadow starter`. Before each run of a job it asks "has what this
 # job looks at changed since its last run?". Its last stdout line is {"wakeAgent": false} only when
 # the answer is surely no; any doubt wakes the model. On stderr it says why it woke in doubt, never
 # the command's output, a file name or a path. The state file beside it keeps a fingerprint (SHA-256)
@@ -240,12 +241,18 @@ WHAT = {
     "hours": "It wakes the model only between {start} and {end} ({zone}).",
 }
 
+FIRST = {
+    "command": "; the first run always wakes.\n",
+    "files": "; the first run always wakes.\n",
+    "hours": "; it goes by the clock alone.\n",
+}
+
 WRITTEN = (
     "Written: a pre-check of kind {kind}. {what}\n"
     'Next 1, try it by hand: run FILE twice. The last line it prints is {{"wakeAgent": true}} or\n'
-    '  {{"wakeAgent": false}}; the first run always wakes.\n'
+    '  {{"wakeAgent": false}}{first}'
     "Next 2, run it in shadow beside the job for a while (it stops no run):\n"
-    "  python -m satis_counter.shadow wrap --job JOB --check FILE --out satis_shadow_JOB.py\n"
+    "  python3.12 -m satis_counter.shadow wrap --job JOB --check FILE --out satis_shadow_JOB.py\n"
     "FILE is the file you gave to --out; JOB is the job's full id (ask your agent for it).\n"
 )
 
@@ -385,7 +392,7 @@ def starter(args: argparse.Namespace) -> int:
     if between:
         zone = args.tz if args.tz is not None else "this machine's time"
         what = what.format(start=between[0], end=between[1], zone=zone)
-    print(WRITTEN.format(kind=v["kind"], what=what), end="")
+    print(WRITTEN.format(kind=v["kind"], what=what, first=FIRST[v["kind"]]), end="")
     return 0
 
 

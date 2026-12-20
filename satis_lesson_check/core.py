@@ -74,6 +74,13 @@ PLACE_ORDERS = ("repeats", "recent")
 DEFAULT_PLACE_ORDER = "repeats"
 #: A lesson's `learned_in`: where it was first said, as a key that names nothing.
 TOPIC_KEY = re.compile(r"(?:job|project):[0-9a-f]{8}\Z")
+#: Where `place` places (`place_where`): `all` (every new session) or `with_person` (not in a session
+#: whose harness `platform` is in `place_skip_platforms`).
+PLACE_WHERE = ("all", "with_person")
+DEFAULT_SKIP_PLATFORMS = ("cron",)
+#: How a platform name is logged: a harness word of at most 32 characters, else `other`.
+_PLATFORM = re.compile(r"[a-z0-9_.-]{1,32}\Z")
+HOLD_OUT_SALT = "satis-hold-out\n"  # the hold-out draw: sha256(salt + session id) % 10000
 PLACE_TIMEOUT = 2.0  # seconds to read the lesson file for a session's block; past it nothing is placed
 #: Model calls the check makes in one local day, counted from its own log; later calls that day run
 #: unchecked (`day_limit`). 0 means no limit.
@@ -552,6 +559,31 @@ class Settings:
     place: str = "off"
     place_sections: int = 1
     place_order: str = DEFAULT_PLACE_ORDER
+    place_hold_out: float = 0.0
+    place_where: str = "all"
+    place_skip_platforms: tuple[str, ...] = DEFAULT_SKIP_PLATFORMS
+
+
+def _hold_out_from(value: Any) -> float | None:
+    """A number from 0 to 1, or None (read as 0, off)."""
+    if isinstance(value, bool):
+        return None
+    with contextlib.suppress(TypeError, ValueError):
+        share = float(str(value).strip())
+        if 0.0 <= share <= 1.0:  # NaN fails both
+            return share
+    return None
+
+
+def _platforms_from(value: Any) -> tuple[str, ...] | None:
+    """A list of platform names or one comma-separated string, trimmed and in lower case; None otherwise."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list | tuple):
+        return None
+    if not all(isinstance(name, str) for name in value):
+        return None
+    return tuple(name.strip().lower() for name in value if name.strip())
 
 
 def settings_from(values: Mapping[str, Any]) -> Settings:
@@ -575,6 +607,15 @@ def settings_from(values: Mapping[str, Any]) -> Settings:
         found["place_order"] = order
     elif order == "file":
         found["place_order"] = "recent"
+    share = _hold_out_from(values.get("place_hold_out"))
+    if share:
+        found["place_hold_out"] = share
+    where = str(values.get("place_where") or "").strip().lower()
+    if where in PLACE_WHERE:
+        found["place_where"] = where
+    platforms = _platforms_from(values.get("place_skip_platforms"))
+    if platforms is not None:
+        found["place_skip_platforms"] = platforms
     for key in ("lessons_file", "model", "log_file", "state_db"):
         if isinstance(values.get(key), str) and values[key].strip():
             found[key] = values[key].strip()
@@ -1137,6 +1178,32 @@ def _place_part(
     return block, taken, other_count
 
 
+def _info_field(info: Any, name: str) -> Any:
+    """One field of what the harness hands a section (a mapping or an object); None when it has none."""
+    with contextlib.suppress(Exception):
+        return info.get(name) if isinstance(info, Mapping) else getattr(info, name, None)
+    return None
+
+
+def _logged_platform(platform: Any) -> str:
+    """How a row names the session's platform: `unknown` when missing or empty, the name when it is a
+    short harness word (`[a-z0-9_.-]`, at most 32 characters), `other` for anything else."""
+    if platform is None or platform == "":
+        return "unknown"
+    if isinstance(platform, str) and _PLATFORM.match(platform):
+        return platform
+    return "other"
+
+
+def held_out(session_id: Any, share: float) -> bool:
+    """Whether a session is held out of `place` at hold-out `share` (`place_hold_out`): the same answer
+    for the same session id on every call and in every section. Never for a session without an id."""
+    if not session_id or share <= 0:
+        return False
+    digest = hashlib.sha256((HOLD_OUT_SALT + str(session_id)).encode("utf-8")).hexdigest()
+    return int(digest, 16) % 10_000 < share * 10_000
+
+
 class Placer:
     """What the harness calls to get the block for a session's system prompt: once for a new
     session and again after a compaction. The lesson file is read afresh each time. One row a
@@ -1163,6 +1230,15 @@ class Placer:
     out for room, from its own fresh read and in the same order (`place_blocks`); `""` when the
     first left nothing out, or when `place_sections` is not 2. Its row's `left` is what is still
     left out after both. Every row carries its `section`.
+
+    Two settings, both off by default, decide before the file is read whether a session gets the
+    block at all. `place_where: with_person`: a session whose harness `platform` is in
+    `place_skip_platforms` (`cron` by default) gets `""` and one `skipped_platform` row; every row
+    then names the `platform` (`unknown` when missing, `other` when it is not a short harness word).
+    `place_hold_out` above 0: that share of sessions with an id (`held_out`, drawn from the id, the
+    same in both sections) gets `""` and one `held_out` row with nothing about the lessons; every
+    row then carries its `arm` (`placed`, `held_out`, or `no_session_id`). The platform check comes
+    first, so a skipped session is in neither arm.
     """
 
     def __init__(self, settings: Settings, *, log_file: str | Path | None = None, section: int = 1) -> None:
@@ -1178,19 +1254,26 @@ class Placer:
     def __call__(self, info: Any = None, *_: Any, **__: Any) -> str:
         if self.settings.place != "on" or self.section > self.settings.place_sections:
             return ""
-        session = None
-        with contextlib.suppress(Exception):
-            session = (
-                info.get("session_id") if isinstance(info, Mapping) else getattr(info, "session_id", None)
-            )
+        session = _info_field(info, "session_id")
         key = _hashed(session)
-        row: dict[str, Any] = {
-            "agent": self.settings.agent,
-            "session": key,
-            "section": self.section,
-            "order": self.settings.place_order,
-            "topic": False,
-        }
+        head: dict[str, Any] = {"agent": self.settings.agent, "session": key, "section": self.section}
+        if self.settings.place_where == "with_person":
+            raw = _info_field(info, "platform")
+            platform = raw.strip().lower() if isinstance(raw, str) else raw
+            head["platform"] = _logged_platform(platform)
+            if isinstance(platform, str) and platform and platform in self.settings.place_skip_platforms:
+                self._log_quietly({**head, "code": "skipped_platform"})  # counted in neither arm
+                return ""
+        share = self.settings.place_hold_out
+        if share > 0:
+            if key is None:
+                head["arm"] = "no_session_id"
+            elif held_out(session, share):
+                self._log_quietly({**head, "code": "held_out", "hold_out": share, "arm": "held_out"})
+                return ""
+            else:
+                head["arm"] = "placed"
+        row: dict[str, Any] = {**head, "order": self.settings.place_order, "topic": False}
         text = ""
         try:
             placed: list[list[int]] = []
@@ -1232,9 +1315,12 @@ class Placer:
             else:
                 text = ""
                 row.update(code=reason, lessons=0)
+        self._log_quietly(row)
+        return text
+
+    def _log_quietly(self, row: Mapping[str, Any]) -> None:
         with contextlib.suppress(BaseException):
             call_with_timeout(lambda: self._log(row), LOG_TIMEOUT)
-        return text
 
     def _remember(self, key: str, text: str, counts: Mapping[str, Any]) -> None:
         with self._lock:

@@ -1,5 +1,5 @@
 name: satis_lesson_check
-version: "0.1.11"
+version: "0.1.13"
 requires_hermes: ">=0.21.6"
 description: >-
   Before a tool call runs, a second look at the planned step with the person's standing lessons
@@ -67,6 +67,22 @@ config_schema:
     default: repeats
     label: Order of kept lessons
     description: "With place on. repeats: the lessons said again most often first. recent: the most recently said first (the order up to 0.1.10). Any other value is repeats. Needs a restart."
+  place_hold_out:
+    type: float
+    default: 0
+    label: Sessions held out
+    description: "With place on. A number from 0 to 1: that share of new sessions, drawn from the session id, gets no lessons, for a comparison. 0 (the default) is off; anything else that is not such a number is 0. Needs a restart."
+  place_where:
+    type: str
+    choices: ["all", "with_person"]
+    default: all
+    label: Where to place
+    description: "With place on. all: every new session. with_person: not in sessions whose platform is in place_skip_platforms. Any other value is all. Needs a restart."
+  place_skip_platforms:
+    type: str
+    default: cron
+    label: Platforms without a person
+    description: "With place_where with_person. Platform names, separated by commas (a YAML list is read too), whose sessions get no lessons. Needs a restart."
   agent:
     type: str
     default: hermes

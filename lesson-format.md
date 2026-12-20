@@ -135,11 +135,11 @@ block is the weakest way to deliver a lesson, and the only one some agents allow
 ## Commands
 
 ```
-python -m satis_lessons check FILE
-python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
-python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
-python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
-python -m satis_lessons same FILE LATER_ID EARLIER_ID
+python3.12 -m satis_lessons check FILE
+python3.12 -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
+python3.12 -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
+python3.12 -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
+python3.12 -m satis_lessons same FILE LATER_ID EARLIER_ID
 ```
 
 (Run with the folder that holds `satis_lessons` on `PYTHONPATH`, and your own Python by its path in
@@ -217,6 +217,32 @@ place of `python`: stock macOS has no command called `python`. Standard library 
   since is left as it is. Once: a second `--undo` says there is nothing to undo.
 - `block` prints the block, or writes it with `--out` (outside any repository).
 - `crossing` and `same`: see "The same lesson on two agents" below.
+
+## Taking lessons out and bringing text in
+
+The lesson file stays the record; another assistant is met with plain text.
+
+```
+python3.12 -m satis_lessons export --lessons-file FILE [--about-file ABOUT] [--for LABEL] [--format markdown|text]
+python3.12 -m satis_lessons import-text --lessons-file FILE --from LABEL [--source FILE|-]
+```
+
+- `export` prints, on standard output only, the kept lessons in order of `id` (with `--for LABEL`
+  only those whose `scope`, with its defaults, reaches that agent) and, with `--about-file`, the
+  kept entries of the "about me" file. `markdown` (the default) has a heading and one bullet a
+  lesson; `text` is one sentence a line. A `step` lesson that names tools ends with
+  `(tools: a, b)`. Proposed, retired and replaced lessons are never printed, and neither are ids,
+  dates, counts, agent labels or `from_key`. It writes nothing: the page holds your words, and
+  where you paste it is yours to choose. A file `check` refuses gives one line and exit 2.
+- `import-text` reads plain text (a file, or standard input with `-`, the default), one
+  candidate lesson a line: a leading bullet or number, the quotes around a line and extra white
+  space are taken off; headings, code fence lines, lines with no letter and repeats are passed
+  over; a line over 300 characters is counted, not cut. Each candidate that is not already the
+  `text` of a lesson in the file (in any state) is added as `"state": "proposed"`,
+  `"origin": "reported"`, `"from": LABEL`, `"kind": "reply"`, with `proposed_on`. At most 200 are
+  added in one run (run it again for the rest). It prints one line of counts, never a lesson's
+  text. **It only proposes:** no agent is given these lessons until you keep them with `review`.
+  With nothing new the file is not written.
 
 ## The same lesson on two agents
 

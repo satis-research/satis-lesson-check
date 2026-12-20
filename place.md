@@ -90,8 +90,9 @@ gets. `place_order` sets it, beside `place: "on"` (restart after a change):
 
 A lesson may carry `learned_in` ([`lesson-format.md`](lesson-format.md)): a short key for the
 scheduled job or project folder where it was first said. A placer told the session's own key
-puts those lessons first. **This plugin is not told it:** it reads only the session id from
-what Hermes hands the section, so the order is by repeats alone.
+puts those lessons first. **This plugin is not told it:** it reads only the session id (and,
+with `place_where: with_person`, the platform) from what Hermes hands the section, so the order
+is by repeats alone.
 
 ## When not every kept lesson fits
 
@@ -129,6 +130,44 @@ in 100 at 1, 10 and 40 rules. So:
   following: the second section costs what the paragraph above says.
 - **On a small or local model, keep the list short:** stay with one section, and retire lessons
   you no longer need.
+
+## Holding some sessions out
+
+`place_hold_out` (a number from 0 to 1; default 0, off) leaves the lessons out of that share of
+new sessions: with `0.5`, about one new session in two gets no block. Which sessions is drawn
+from Hermes's session id, so a session gets the same answer every time it is asked, in both
+sections. A held-out session costs nothing: no block, no characters in any request. It is the
+comparison that shows whether the lessons help: the same agent, the same weeks, with and
+without them. `starts.jsonl` gets one `held_out` row for it with the session's hash, the
+`section` and the setting's value (`hold_out`), and nothing about the lessons. While it is on,
+every row also says its `arm`: `placed` (the session could have been held out and was not),
+`held_out`, or `no_session_id` (Hermes gave no id; placed as without the setting). Any value
+that is not a number from 0 to 1 is read as 0.
+
+## Placing only where a person is
+
+`place_where` (`all`, the default, or `with_person`) and `place_skip_platforms` (a list of
+platform names, or one string with commas between them; default `cron`). With `with_person`, a
+new session whose `platform` (the word Hermes uses for where the session runs) is in that list
+gets no block. A scheduled job has nobody to say a lesson again, so it costs nothing there. Such
+a session gets one `skipped_platform` row with its hash and the platform's name (`other` when
+the name is not a short word of letters, digits, `_`, `.` or `-`). A session with no platform
+is placed as before, and its row says `"platform": "unknown"`. With both settings on, the
+platform is looked at first, so a skipped session is in neither arm of the comparison.
+
+## The settings for placing
+
+All are read once, when the plugin loads (restart after a change), and do nothing while `place`
+is off.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `place` | `"off"` | `"on"`: each new session gets the lessons you kept |
+| `place_sections` | `1` | `2`: a second section for the lessons the first has no room for |
+| `place_order` | `repeats` | `recent`: the most recently said first |
+| `place_hold_out` | `0` (off) | that share of new sessions gets no lessons, for a comparison |
+| `place_where` | `all` | `with_person`: no lessons in sessions on the platforms below |
+| `place_skip_platforms` | `cron` | the platforms `with_person` leaves out |
 
 ## See it first
 
@@ -194,7 +233,8 @@ keeps the old settings until it exits. To stop: `place: "off"` (or remove the li
   `lesson_file_unreadable`, `lesson_file_slow` and `internal_error` (at a session's start,
   nothing is placed); `kept_last_block` (the file could not be read again later in a session, and
   the block the plugin last built for it was given again; `reason` says why); `no_section_call`
-  (this Hermes has no such call or refused the section; nothing is placed).
+  (this Hermes has no such call or refused the section; nothing is placed); `held_out` and
+  `skipped_platform` (no block, by `place_hold_out` and `place_where`; see above).
 
 ## What it sends where
 

@@ -1,6 +1,6 @@
 """The weekly receipt: one plain page from the files the counter and the check already wrote.
 
-    python -m satis_counter.receipt --dir ~/agent-counter [--check-log FILE] [--prices FILE]
+    python3.12 -m satis_counter.receipt --dir ~/agent-counter [--check-log FILE] [--prices FILE]
         [--until 2026-12-14] [--lessons-file FILE [--agent hermes]]
         [--about-file FILE [--starts-log FILE]] [--home ~/.hermes | --state-db FILE]
 
@@ -14,7 +14,7 @@ same number of days before that is shown beside it. A correction belongs to the 
 work began. One exception: with no `--until`, on the day of the counter's own first run, today is
 counted too (and the page says so), so that the first night's calls are on the page at once.
 
-What the agent itself cost is on the page when `python -m satis_counter.cost` has written
+What the agent itself cost is on the page when `python3.12 -m satis_counter.cost` has written
 `<dir>/cost/runs.jsonl`: by class of call, with the mean prompt size per call. `--prices FILE` gives
 money (`{"usd_per_million_tokens": {"<model>": {"input": "4", "cache_write": "5", "cache_read":
 "0.20", "output": "20"}}, "as_of": "2026-12-12", "source": "the provider's price page"}`; `*` as a
@@ -31,7 +31,7 @@ places the file at a session's start (the Claude Code hook's `--dir`): the page 
 many session starts the agent was given entries. Given is all it says: never that an entry was used.
 
 `--home ~/.hermes` (or `--state-db FILE`, one profile's database) adds five lines of tokens read as
-the token page (`python -m satis_counter.where`) reads them: the count is the agents' own database's,
+the token page (`python3.12 -m satis_counter.where`) reads them: the count is the agents' own database's,
 not the log's, so its total can differ from the cost lines.
 """
 
@@ -44,7 +44,8 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
     # (everything below needs 3.12 or later).
     sys.stderr.write(
         "satis_counter.receipt: not run: Python %d.%d; this command needs 3.12 or later "  # noqa: UP031
-        "(give its full path)\n" % sys.version_info[:2]
+        "(run it as `/full/path/to/pythonX.Y -m satis_counter.receipt ...` with a newer Python)\n"
+        % sys.version_info[:2]
     )
     sys.exit(2)
 
@@ -53,12 +54,13 @@ import itertools
 import json
 import math
 import random
+import re
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import cost_ledger, review_exam, session_cost, where
+from . import cost_ledger, nightly, review_exam, session_cost, where
 from . import where_read as rd
 
 CHARS_PER_TOKEN = 1.8
@@ -74,6 +76,58 @@ MIN_STRETCHES = 5
 ALARM = 0.05
 #: Every split is tried up to this many; above it, this many random ones (always the same ones).
 SPLITS = 20_000
+#: The front page's own `cost` command, which pastes as it is (no path the person gave).
+COST_CMD = "`python3.12 -m satis_counter.cost --dir ~/agent-counter --state-db ~/.hermes/state.db`"
+#: The same command for a folder counted under the label `claude-code` (the form `claude-code.md` gives).
+COST_CMD_CLAUDE_CODE = (
+    "`python3.12 -m satis_counter.cost --dir ~/cc-counter --reader claude-code "
+    "--projects '~/.claude/projects/*'`"
+)
+
+
+#: What to do about a folder with no finished night (the line under the refusal).
+FIRST_NIGHT = (
+    "Run the first night after the agent has had a chat with a person. Until then, "
+    "`python3.12 -m satis_counter.where` shows where the tokens went."
+)
+
+
+#: The sentence under the refusal for each known way the newest night ended, as `nightly.py` logs it
+#: (`nightly review: ...`, the run's last line). Unknown or no log: `FIRST_NIGHT`.
+NIGHT_ENDED = {
+    "nightly review: " + nightly.NO_CLAUDE: (
+        "The last night stopped: the `claude` command was not found (install Claude Code and sign in, or "
+        "give --ask-command)."
+    ),
+    "nightly review: " + nightly.NOTHING_YET: FIRST_NIGHT,
+}
+#: The sentence for a night whose import stopped, by the log line's fixed prefix (the rest can hold a path).
+NIGHT_STOPPED = (
+    (
+        "import failed (",
+        "The last night could not read the agent's database (a table or column this version reads is "
+        "missing); counts.log in this folder says which.",
+    ),
+    ("no agent database at ", "The last night found no agent database: give its path with --state-db."),
+)
+STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d ")
+
+
+def first_night(folder: Path) -> str:
+    """What to do, after the newest night's ending in the counter's own log, as a fixed sentence: the log
+    line itself is never echoed (it can hold a path)."""
+    newest = None
+    try:
+        with open(folder / "counts.log", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if found := STAMP.match(line):
+                    newest = line[found.end() :].rstrip("\n")
+    except OSError:
+        return FIRST_NIGHT
+    for prefix, says in NIGHT_STOPPED:
+        if newest and newest.startswith(prefix):
+            return says
+    return NIGHT_ENDED.get(newest or "", FIRST_NIGHT)
 
 
 class ReceiptError(ValueError):
@@ -106,7 +160,7 @@ def _group(folder: Path, group: str | None) -> str:
         return group
     if len(found) != 1:
         raise ReceiptError(
-            "no review files yet: the counter has not finished a night"
+            "no review files yet: the counter has not finished a night\n" + first_night(folder)
             if not found
             else "several agents in this folder: name one with --group"
         )
@@ -559,6 +613,37 @@ def _tokens(
     }
 
 
+def _placed(
+    folder: Path,
+    starts_log: Path | None,
+    check_log: Path | None,
+    lessons_file: Path | None,
+    place_sections: int,
+    first: date,
+    last: date,
+) -> dict[str, Any]:
+    """The lessons `place` put in the agent's prompt on these days, by `saved`'s own rule (one rule,
+    two readers): per session from the start log, else at most the block from the lesson file."""
+    from . import saved  # here, not at the top: `saved` imports this module
+
+    if starts_log is None and check_log is not None:
+        starts_log = check_log.parent / saved.STARTS_LOG
+    days = [day.isoformat() for day in saved._span(first, last)]
+    return saved._placed_use(folder, lessons_file, place_sections, days, starts_log)
+
+
+def _own_total(
+    review: dict[str, int], check: dict[str, Any] | None, placed: dict[str, Any]
+) -> dict[str, Any]:
+    """All the add-on used, counted: the review's tokens, the check's (from characters) and the placed
+    lessons' when known; the parts not known are named."""
+    check_tokens = round(check["chars"] / CHARS_PER_TOKEN) if check is not None and check["asked"] else 0
+    tokens = review["input"] + review["output"] + check_tokens
+    if placed["known"]:
+        tokens += placed["tokens"]
+    return {"tokens": tokens, "not_known": [] if placed["known"] else ["placed"]}
+
+
 def gather(
     folder: Path,
     *,
@@ -573,6 +658,7 @@ def gather(
     starts_log: Path | None = None,
     homes: list[str] | None = None,
     state_dbs: list[str] | None = None,
+    place_sections: int = 1,
 ) -> dict[str, Any]:
     """Everything the page says, as numbers: this week and the same number of days before it."""
     folder = Path(folder).expanduser()
@@ -588,11 +674,25 @@ def gather(
     review_before = _review(folder, group, before, start, before)
     own = _about_file(about_file, starts_log, lessons_file, until, days)
     got = _tokens(homes, state_dbs, until, days)
+    if place_sections not in (1, 2):
+        raise ReceiptError("--place-sections is 1 or 2")
+    check = _check(check_log, start, end)
+    usage = _usage(folder, start, end)
+    placed = _placed(
+        folder,
+        starts_log,
+        check_log,
+        lessons_file,
+        place_sections,
+        until - timedelta(days=days),
+        until - timedelta(days=1),
+    )
     return {
         **({"about": own} if own is not None else {}),
         **({"tokens": got} if got is not None else {}),
         "method": "weekly-receipt-v1",
         "group": group,
+        "agent": agent,
         "from": (until - timedelta(days=days)).isoformat(),
         "to": (until - timedelta(days=1)).isoformat(),
         "days": days,
@@ -604,7 +704,9 @@ def gather(
             # exists, so counting every lesson would lean toward ringing as lessons pile up.
             "came_back": rise(review["again_older_per_stretch"], review_before["again_older_per_stretch"]),
         },
-        "check": _check(check_log, start, end),
+        "check": check,
+        "placed": placed,
+        "own_total": _own_total(usage, check, placed),
         "lesson_file": _lesson_file(
             folder,
             group,
@@ -613,7 +715,7 @@ def gather(
             review,
             ((until - timedelta(days=days)).isoformat(), (until - timedelta(days=1)).isoformat()),
         ),
-        "usage": _usage(folder, start, end),
+        "usage": usage,
         "cost": _cost(folder, prices, until, days),
         "stopped": (folder / "STOPPED").exists(),
         "first_run": _first_run(folder),
@@ -647,7 +749,7 @@ CLASS_WORDS = {
 
 
 HELPERS_LEFT_OUT = (
-    "  Too low by the helper agents' calls: {n:,} of their files beside the sessions were not read "
+    "  Too low by the helper agents' calls: {n:,} of their files beside the sessions {were} not read "
     "(`--helper-usage` on the cost command takes their token counts only)."
 )
 
@@ -667,10 +769,18 @@ def _class_words(named: set[str]) -> list[str]:
     return [*lines, line.rstrip()]
 
 
+def _cost_cmd(found: dict[str, Any]) -> str:
+    """The `cost` command for this receipt's label: Claude Code's reader for `claude-code`, else Hermes's."""
+    return COST_CMD_CLAUDE_CODE if found.get("agent", "hermes") == "claude-code" else COST_CMD
+
+
 def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
     cost = found["cost"]
     if cost is None:
-        return ["What the agent itself cost: not counted yet (run `python -m satis_counter.cost`)."]
+        return [
+            f"What the agent itself cost: not counted yet; run {_cost_cmd(found)} "
+            "(your own folder if it differs)."
+        ]
     now, was, priced = cost["now"], cost["before"], cost["priced"]
     days = found["days"]
     head = "What the agent itself cost (from its own record"
@@ -748,10 +858,15 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
         )
     if cost["covers_to"] and cost["covers_to"] < found["to"]:
         lines.append(
-            f"  The cost record ends on {cost['covers_to']}: run `python -m satis_counter.cost` again."
+            f"  The cost record ends on {cost['covers_to']}: run {_cost_cmd(found)} again "
+            "(your own folder if it differs)."
         )
     if cost["helper_files_not_read"]:
-        lines.append(HELPERS_LEFT_OUT.format(n=cost["helper_files_not_read"]))
+        lines.append(
+            HELPERS_LEFT_OUT.format(
+                n=cost["helper_files_not_read"], were="was" if cost["helper_files_not_read"] == 1 else "were"
+            )
+        )
     lines.append("  A run that ended with nothing still looked at something: its cost is the most a cheaper")
     lines.append("  first look could save, not a saving.")
     return lines
@@ -784,12 +899,14 @@ def _token_lines(found: dict[str, Any]) -> list[str]:
         runs += f"   (before: {before})"
         if now["no_fire_file"]:
             runs += f" (not known for {now['no_fire_file']} agents: no per-fire file)"
+    head = "Tokens, from the agents' own database (the token page's count"
+    head += "; the cost lines above read the log)" if found.get("cost") is not None else ")"
     return [
-        "Tokens, from the agents' own database (the token page's count; the cost lines above read the log)",
+        head,
         f"  all tokens: {now['tokens']:,}   (the {days} days before: {was['tokens']:,}; {change}{not_read})",
         f"  read from the cache: {share(now)} of them   (before: {share(was)})",
         runs,
-        f"  the detail: python -m satis_counter.where --to {found['to']} --days {days} "
+        f"  the detail: python3.12 -m satis_counter.where --to {found['to']} --days {days} "
         "(the same --home or --state-db)",
     ]
 
@@ -866,6 +983,9 @@ def _quality_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
     return lines
 
 
+#: What gives an agent its kept lessons, by the label the counter writes under (any other label: Hermes's).
+GIVEN_WHEN = {"hermes": "`place` or the check", "claude-code": "the session-start hook"}
+
 #: A lesson that came back and has no line in the person's file: how the page names it.
 _GONE = {
     "deleted": "a lesson no longer in your file (deleted, or left out as over 300 characters)",
@@ -887,7 +1007,8 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
         "matched to it)",
         f"  lessons in it: {own['lessons']}; kept: {own['kept']}; retired: {own['retired']}; "
         f"replaced by another: {own['replaced']}; typed in by hand: {own['by_hand']}",
-        f"  kept lessons this agent is given: {own['for_agent']}",
+        f"  kept lessons for this agent: {own['for_agent']} (given to it only when "
+        f"{GIVEN_WHEN.get(own['agent'], GIVEN_WHEN['hermes'])} is on)",
     ]
     if own.get("dropped_left_out"):
         lines.append(
@@ -898,7 +1019,7 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
     if own.get("proposed"):
         lines.append(
             f"  proposed by the counter and given to no agent until you keep them: {own['proposed']} "
-            "(`python -m satis_lessons review FILE`)"
+            "(`python3.12 -m satis_lessons review FILE`)"
         )
     if total:
         rest = [
@@ -940,10 +1061,17 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _heading_name(found: dict[str, Any]) -> str:
+    """The group, or the label the counter writes under when the group is the default `agent` and the
+    label is not the default `hermes` (a Hermes receipt reads as before)."""
+    label = found.get("agent", "hermes")
+    return label if found["group"] == "agent" and label != "hermes" else found["group"]
+
+
 def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
     now, was = found["review"], found["review_before"]
     lines = [
-        f"Weekly receipt: {found['group']}, {found['from']} to {found['to']} ({found['days']} days)",
+        f"Weekly receipt: {_heading_name(found)}, {found['from']} to {found['to']} ({found['days']} days)",
         "Counts and dates only."
         if not with_text
         else "THIS PAGE HOLDS TEXT FROM YOUR CHATS (--with-text). Share the plain page instead.",
@@ -957,7 +1085,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         ),
         "",
         "Words on this page. The agent: the AI agent this add-on is installed on, named "
-        f"`{found['group']}` here.",
+        f"`{_heading_name(found)}` here.",
         "The person: whoever chats with it. A stretch: one run of chats with no pause over 4 hours.",
         "A correction: a place where the person told the agent it had done or said something wrong.",
         "A lesson: one sentence the nightly review keeps from a correction, in a file on the owner's",
@@ -1071,6 +1199,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             f"(about {round(check['chars'] / CHARS_PER_TOKEN):,} tokens "
             f"at {CHARS_PER_TOKEN} characters a token)"
         )
+    lines += _placed_lines(found)
     lines += ["", *_cost_lines(found, with_text=with_text)]
     if found.get("tokens"):
         lines += ["", *_token_lines(found)]
@@ -1087,6 +1216,37 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "flagged a step. A flag is one model's opinion of one step.",
     ]
     return "\n".join(lines)
+
+
+def _placed_lines(found: dict[str, Any]) -> list[str]:
+    """The placed lessons, counted by `saved`'s rule, and the closing line that adds up all the add-on
+    used (no claim of a saving). Counts only."""
+    placed, total = found["placed"], found["own_total"]
+    if not placed["known"]:
+        lines = [f"  placed lessons: not known ({placed['why']})"]
+    elif placed.get("rule") == "per_session" and not placed["sessions"]:
+        lines = ["  placed lessons: 0 tokens (no session on these days was given lessons)"]
+    elif placed.get("rule") == "per_session":
+        lines = [
+            f"  placed lessons: about {placed['tokens']:,} tokens (lessons given in {placed['sessions']:,} "
+            f"sessions, {placed['calls']:,} model calls of those sessions; mostly read from the cache "
+            "after a session's first call)"
+        ]
+    else:
+        lines = [
+            f"  placed lessons: at most {placed['tokens']:,} tokens (the block built from your lesson file "
+            f"as it is today, {placed['chars']:,} characters, times the agent's {placed['calls']:,} model "
+            "calls on these days; fewer if place is off or was off on some days)"
+        ]
+    close = f"  all the add-on used, counted: about {total['tokens']:,} tokens"
+    if total["not_known"]:
+        names = {"placed": "the placed lessons"}
+        close += "; not known: " + ", ".join(names[key] for key in total["not_known"])
+    agent = (found.get("tokens") or {}).get("now", {}).get("tokens")
+    if agent:
+        share = round(100 * total["tokens"] / agent, 1)
+        close += f"; that is {share}% of the agent's {agent:,} tokens on the token page"
+    return [*lines, close]
 
 
 def _said_no(found: dict[str, Any]) -> int:
@@ -1134,6 +1294,9 @@ def parser() -> argparse.ArgumentParser:
         "--state-db", action="append", metavar="FILE", help="one profile's database, for the same lines"
     )
     p.add_argument(
+        "--place-sections", type=int, default=1, help="sections the add-on places (its `place_sections`, 1)"
+    )
+    p.add_argument(
         "--said-no",
         action="store_true",
         help="print only how many corrections the review folded into a lesson you had dropped, over "
@@ -1168,6 +1331,7 @@ def main(argv: list[str] | None = None) -> int:
             starts_log=Path(args.starts_log).expanduser() if args.starts_log else None,
             homes=args.home,
             state_dbs=args.state_db,
+            place_sections=args.place_sections,
         )
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)

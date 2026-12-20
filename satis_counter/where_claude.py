@@ -1,6 +1,6 @@
 """Where the tokens went, for Claude Code: the same one screen, from its session files.
 
-    python -m satis_counter.where --reader claude-code --projects FOLDER [FOLDER ...]
+    python3.12 -m satis_counter.where --reader claude-code --projects FOLDER [FOLDER ...]
         [--days 14] [--to DAY] [--helper-usage] [--with-text] [--all]
 
 It calls no model, uses no network and writes nothing. It reads, read-only, only the project folders
@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import where
+from . import cost, where
 from . import where_read as rd
 
 #: The four numbers an answer's `usage` records, in the page's order: fresh input, written to the
@@ -86,11 +86,21 @@ def folders(names: list[str]) -> list[Path]:
         else:
             raise where.WhereError("a folder given with --projects is not a folder")
     if not found:
-        raise where.WhereError("no folder matches the patterns given with --projects")
+        raise where.WhereError(
+            "no folder matches the patterns given with --projects "
+            "(Claude Code keeps them in ~/.claude/projects/)"
+        )
     unique: dict[Path, Path] = {}
     for folder in found:
         unique.setdefault(folder.resolve(), folder)
     return list(unique.values())
+
+
+def refuse_a_parent(named: list[Path], with_text: bool) -> None:
+    """The folder that holds the project folders, given in place of them: one line, not "0 sessions"."""
+    parent = cost.projects_parent(named, [str(folder) for folder in named], with_text)
+    if parent:
+        raise where.WhereError(parent)
 
 
 def _lines(path: Path) -> Iterator[dict[str, Any] | None]:
@@ -158,6 +168,7 @@ def _number(value: Any) -> int | None:
 def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> dict[str, Any]:
     """Every call counted in the days asked, and what was read and left out (numbers only)."""
     named = folders(args.projects)
+    refuse_a_parent(named, args.with_text)
     sessions, helpers = [], []
     for n, folder in enumerate(named):
         stems = []
@@ -279,14 +290,16 @@ class Page:
         )
         if f["helpers_not_opened"]:
             read += f"; {_n(f['helpers_not_opened'], 'helper file')} not opened"
-        out.append(read + ".")
+        out += where.wrapped(read + ".", "", "  ")
         if not f["calls"]:
             out.append("Nothing to count: no model call in these days in the folders read.")
             return out + (self.rest() if self.args.all else [])
         if f["bad"] or f["no_id"] or f["no_time"] or f["lacking"]:
-            out.append(
+            out += where.wrapped(
                 f"Not read: {_n(f['bad'], 'line')} not JSON, {_n(f['no_id'], 'answer')} with no id, "
-                f"{f['no_time']:,} with no time; {_n(f['lacking'], 'file')} lacked a count (as 0)."
+                f"{f['no_time']:,} with no time; {_n(f['lacking'], 'file')} lacked a count (as 0).",
+                "",
+                "  ",
             )
         out += ["", *self.tokens(), "", *self.largest(), "", *self.worth()]
         if self.args.all:

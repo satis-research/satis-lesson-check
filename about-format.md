@@ -103,11 +103,11 @@ it.
 ## Commands
 
 ```
-python -m satis_lessons.about check FILE
-python -m satis_lessons.about add FILE "TEXT" [--kind preference|fact] [--topic LABEL] [--scope LABEL ...]
-python -m satis_lessons.about confirm FILE ID [ID ...]
-python -m satis_lessons.about block FILE [--agent LABEL] [--topic LABEL ...] [--max-chars N]
-python -m satis_lessons.about summary FILE [--lessons LESSON_FILE] [--days 7] [--until YYYY-MM-DD]
+python3.12 -m satis_lessons.about check FILE
+python3.12 -m satis_lessons.about add FILE "TEXT" [--kind preference|fact] [--topic LABEL] [--scope LABEL ...]
+python3.12 -m satis_lessons.about confirm FILE ID [ID ...]
+python3.12 -m satis_lessons.about block FILE [--agent LABEL] [--topic LABEL ...] [--max-chars N]
+python3.12 -m satis_lessons.about summary FILE [--lessons LESSON_FILE] [--days 7] [--until YYYY-MM-DD]
                                            [--starts STARTS_FILE]
 ```
 
@@ -122,7 +122,7 @@ there, sets `learned` and `origin`, and prints the checker's warnings for the ne
 The same lines are on the weekly receipt when it is given the file:
 
 ```
-python -m satis_counter.receipt --dir COUNTER_FOLDER --about-file FILE [--lessons-file LESSON_FILE]
+python3.12 -m satis_counter.receipt --dir COUNTER_FOLDER --about-file FILE [--lessons-file LESSON_FILE]
                                 [--starts-log STARTS_FILE]
 ```
 

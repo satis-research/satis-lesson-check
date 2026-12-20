@@ -1,6 +1,6 @@
 """The nightly counter: once a night, one model reads the agent's new stored sessions and counts.
 
-    python -m satis_counter --dir ~/agent-counter [--state-db ~/.hermes/state.db] [--model ...]
+    python3.12 -m satis_counter --dir ~/agent-counter [--state-db ~/.hermes/state.db] [--model ...]
 
 Counting only. It reads the Hermes database read-only, writes only under `--dir`, and writes
 nothing to the agent's memory, prompt or settings. Each run: the sessions that started since
@@ -10,7 +10,11 @@ one model call each (`claude -p`, no tools, no session kept), until the night's 
 The answers go to `--dir/<group>.answers.jsonl`; the review files to `--dir/review/`.
 
 `--dir/counts.log` holds counts and status lines only (never chat, lesson or answer text).
-Every failure is quiet: one line in the log, exit 0. Stop it for good: create `--dir/STOPPED`.
+A failure is one line in the log. The run's last line is always printed (by hand and under cron),
+and goes to `--dir/last-night.txt` too: "Nothing to review yet: ..." (exit 0) before the agent has
+had a chat with a person; "The review needs the `claude` command, ..." (exit 2) when neither it nor
+`--ask-command` is found; "review failed: <ErrorName>" (exit 2) for any other fault of the review.
+Stop it for good: create `--dir/STOPPED`.
 
 Caps (fixed): 6 calls and 540,000 prompt characters a night (the first night: 16 and
 900,000); 1,000,000 input tokens over any 7 days (then it waits, one log line a night, and
@@ -67,6 +71,25 @@ WEEK_TOKENS = 1_000_000
 SKIP_SOURCES = ("cron", "oneshot", "subagent", "kanban")
 PREFIX = "S"
 HEADER = "label profile session"
+#: The run's last line for the causes it knows: fixed sentences, never text from the error itself.
+NOTHING_YET = (
+    "Nothing to review yet: the agent has had no chat with a person in these days. Come back after one."
+)
+NO_CLAUDE = (
+    "The review needs the `claude` command (install Claude Code and sign in) or --ask-command; "
+    "neither was found."
+)
+
+
+class NoSessions(step_exam.StepExamError):
+    """No labelled session yet: the agent has had no chat with a person."""
+
+
+def review_said(error: Exception) -> tuple[str, int]:
+    """What a failed review says, and its exit code: by the error's kind only, never its text."""
+    if isinstance(error, NoSessions):
+        return NOTHING_YET, 0
+    return f"review failed: {type(error).__name__}", 2
 
 
 class Counter:
@@ -141,7 +164,7 @@ class Counter:
                 else ""
             )
             + (
-                f"; {got['warnings']} lines draw a warning (`python -m satis_lessons check` says which)"
+                f"; {got['warnings']} lines draw a warning (`python3.12 -m satis_lessons check` says which)"
                 if got["warnings"]
                 else ""
             )
@@ -369,7 +392,7 @@ class Counter:
         self.moved = 0
         try:
             if not labels:
-                raise step_exam.StepExamError("no labelled sessions")
+                raise NoSessions("no labelled sessions")
             source = self.c / "import"
             sessions = {label: step_exam.read_jsonl(source / f"{label}.events.jsonl") for label in labels}
             answers = step_exam.read_jsonl(self.answers) if self.answers.exists() else []
@@ -390,7 +413,7 @@ class Counter:
             review_exam.write(out, state)
             text, rc = plain(review_exam.describe(state, apart_from=apart_from)), 0
         except (step_exam.StepExamError, session_import.SessionImportError) as error:
-            text, rc = f"review failed: {type(error).__name__}", 2
+            text, rc = review_said(error)
         text = text.replace(str(Path.home()), "~")
         (self.c / "last-night.txt").write_text(text + "\n")
         return rc, text
@@ -565,7 +588,9 @@ class Counter:
             "characters in all, whatever the sessions hold." + left + "\nNo call was made."
         )
 
-    def run(self) -> None:
+    def run(self) -> tuple[int, str | None]:
+        """One night. Returns the exit code and, when the run ended on a cause it knows, the
+        sentence that says so (else None: the run's last log line is its last line)."""
         # (1)
         if self.stop.exists():
             # An earlier version stopped for good on a changed night or the weekly cap; that stop is lifted.
@@ -574,7 +599,7 @@ class Counter:
             except OSError:
                 was = ""
             if not was.startswith(LIFTED_STOPS):
-                return
+                return 0, None
             self.stop.unlink()
             self.log(
                 "resumed: the weekly cap no longer stops the counter; it waits and goes on by itself"
@@ -591,20 +616,20 @@ class Counter:
             added = self.add_new_sessions()
         except FileNotFoundError:
             self.log(f"no agent database at {self.db}: give its path with --state-db (nothing was read)")
-            return
+            return 0, None
         except Exception as ex:
-            self.log(f"import failed ({type(ex).__name__} while listing sessions)")
-            return
+            self.log(f"import failed ({schema_part(ex)} while listing sessions)")
+            return 0, None
         try:
             gone = self.import_all()
         except session_import.SessionImportError as ex:
             # these messages name a file and what is wrong with it, never anything a session holds
             said = " ".join(str(ex).replace(str(Path.home()), "~").split())[:300]
             self.log(f"import failed ({said}); tried again on the next run")
-            return
+            return 0, None
         except Exception as ex:
             self.log(f"import failed ({type(ex).__name__})")
-            return
+            return 0, None
         if gone:
             self.log(f"{gone} labelled sessions are no longer in the database; their last import is kept")
         if added:
@@ -616,14 +641,25 @@ class Counter:
         end = None
         saved = 0
         changed = 0
+        looked = False
         while True:
             # (3)
             rc, text = self.night_cmd()
             if self.moved:
                 changed += self.moved
+            if text == NOTHING_YET:
+                self.log("nightly review: " + NOTHING_YET)
+                return 0, NOTHING_YET
+            # `claude` is looked for only once there is something to review
+            if not self.ask_command and not looked and shutil.which(self.claude) is None:
+                (self.c / "last-night.txt").write_text(NO_CLAUDE + "\n")
+                self.log("nightly review: " + NO_CLAUDE)
+                return 2, NO_CLAUDE
+            looked = True
             if rc != 0:
-                self.log(f"nightly review exit {rc}: " + (text.strip().splitlines() or [""])[-1][:300])
-                return
+                last = (text.strip().splitlines() or [""])[-1][:300]
+                self.log(f"nightly review exit {rc}: " + last)
+                return rc, last
             if first and not self.began.exists():
                 nights = self.c / "review" / f"{self.group}.review.nights.jsonl"
                 if nights.exists():
@@ -678,6 +714,7 @@ class Counter:
                     "whose lessons differ; the earlier answers stay in the answers file, unused.\n"
                 )
         self.lessons_out()
+        return 0, None
 
 
 #: The review's counts were written for a person running it by hand; the nightly log says the same in
@@ -723,6 +760,19 @@ def why(rec: dict) -> str:
         named = re.match(r"[a-z_]{0,40}", str(rec["stop"])).group()
         return f"the answer stopped early ({named or 'no reason given'})"
     return "the answer was empty"
+
+
+#: A database message that names only the schema part it lacks (a table or a column): safe to log.
+SCHEMA_PART = re.compile(r"no such (table|column): [A-Za-z0-9_.]+")
+
+
+def schema_part(ex: Exception) -> str:
+    """The exception's class name; for a database that lacks a table or column, that message too (any
+    other message can hold a path, so it is never logged)."""
+    said = str(ex)
+    if isinstance(ex, sqlite3.Error) and SCHEMA_PART.fullmatch(said):
+        return f"{type(ex).__name__}: {said}"
+    return type(ex).__name__
 
 
 def stamp() -> str:
@@ -815,23 +865,33 @@ def main(argv: list[str] | None = None) -> int:
     logged = 0
     with contextlib.suppress(OSError):
         logged = counter.log_path.stat().st_size
+    rc, last = 0, None
     try:
         counter.c.mkdir(mode=0o700, parents=True, exist_ok=True)
-        counter.run()
+        rc, last = counter.run()
     except Exception as ex:
+        last = f"failed: {type(ex).__name__}"
         with contextlib.suppress(Exception):  # the log itself may be what failed
-            counter.log(f"failed: {type(ex).__name__}")
+            counter.log(last)
+    said = ""
+    with contextlib.suppress(Exception), open(counter.log_path, encoding="utf-8", errors="replace") as f:
+        f.seek(logged)
+        said = f.read().rstrip()
     if _on_terminal():
-        # A person ran it by hand: say what this run wrote to the log (cron stays silent), then
-        # what it proposes. A first run must not end without a word.
+        # A person ran it by hand: say what this run wrote to the log, then what it proposes, then
+        # the run's last line. A first run must not end without a word.
         with contextlib.suppress(Exception):
-            with open(counter.log_path, encoding="utf-8", errors="replace") as f:
-                f.seek(logged)
-                said = f.read().rstrip()
-            print(said or f"satis_counter: nothing written to {counter.log_path} by this run")
+            shown = [line for line in said.splitlines() if not (last and line.endswith(last))]
+            if shown or not last:
+                print("\n".join(shown) or f"satis_counter: nothing written to {counter.log_path} by this run")
             for line in counter.proposed_lines():
                 print(line)
-    return 0
+    elif last is None and said:
+        last = re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d ", "", said.splitlines()[-1].strip())
+    if last:
+        # Always, by hand or not (a pipe, an agent's shell, cron): the run's last line.
+        print(last)
+    return rc
 
 
 NUDGED = "lessons: the sheet was suggested"

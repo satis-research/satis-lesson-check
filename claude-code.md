@@ -47,7 +47,7 @@ the counter use) and nothing else of yours:
   as `satis-lessons/1` at a session's start (a missing file, one without its first line, or the
   counter's own working file `review/...review.lessons.jsonl`, which is never a lesson file) is
   said in the session itself: one line, "no lessons placed", shown to you and not to the agent.
-  `python -m satis_lessons check FILE` says what is wrong with the file. A Python that is too
+  `python3.12 -m satis_lessons check FILE` says what is wrong with the file. A Python that is too
   old writes one line to standard error, which the agent shows only in its debug view.
 
 ## Install as a plugin (the short way; watch-only)
@@ -109,7 +109,7 @@ stays: an empty `"pluginConfigs": {}` in the user settings; the project's
 this); the cached copy of the folder, which Claude Code clears later by itself.
 
 **If no block arrives:** a lesson file that cannot be read is said in the session ("no lessons
-placed"); a file with no kept lesson places nothing and says nothing (`python -m satis_lessons
+placed"); a file with no kept lesson places nothing and says nothing (`python3.12 -m satis_lessons
 review FILE --list` shows what waits for your yes). Was the third command run (`claude plugin
 list` shows the plugin; the hook says "no lesson file is set" only in the debug view)? Then
 `/plugin`, the "Errors" tab;
@@ -134,7 +134,7 @@ hooks you had are gone. If the project has no such file, this is the whole file:
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONPATH=/path/to/satis-lesson-check /path/to/python3.12 -m satis_claude_code session-start --lessons-file /your/folder/lessons.jsonl",
+            "command": "PYTHONPATH=/path/to/satis-lesson-check /path/to/python3.12 -m satis_claude_code session-start --lessons-file /your/folder/lessons.jsonl --dir /your/folder/claude-code-check",
             "timeout": 10
           }
         ]
@@ -155,7 +155,8 @@ hooks you had are gone. If the project has no such file, this is the whole file:
 }
 ```
 
-`--dir` is a folder of yours for `checks.jsonl` (time, a code, the tool's name, counts, a
+`--dir` is a folder of yours for `starts.jsonl` (from `session-start`; see below) and
+`checks.jsonl` (time, a code, the tool's name, counts, a
 hash of the session id: never a lesson, an argument or a message) and `state.json` (hashes and
 counts). Leave `onFailure` unset: the agent's default lets a call go on when a hook fails,
 and this hook is built on the same rule.
@@ -181,11 +182,11 @@ prints the block, or the line that says why not.
 
 `session-start --about-file /your/folder/about.jsonl` also places what you wrote about
 yourself (`satis-about/1`, the page `about-format.md`; you add entries with
-`python -m satis_lessons.about add`): after the lessons, in the room they leave
+`python3.12 -m satis_lessons.about add`): after the lessons, in the room they leave
 under the agent's 10,000 characters, whole entries only. The lessons keep their room; when none
 is left the about block is left out whole. A fault in either file does not cost the session the
 other. With `--dir`, the line in `starts.jsonl` gains `about` (entries placed) and `about_left`
-(entries left out), and `python -m satis_lessons.about summary FILE --starts .../starts.jsonl`
+(entries left out), and `python3.12 -m satis_lessons.about summary FILE --starts .../starts.jsonl`
 says at how many session starts the agent was given entries, in the 7 days ending today. That is
 "given", not "used". **If Claude Code is the only agent you use, this command is your page:** the
 weekly receipt needs a counter folder with a finished night and prints nothing about the file
@@ -202,7 +203,7 @@ it. Tried once in a real scratch session (two made-up entries; the agent quoted 
 another agent; never a lesson). With a counter folder for each agent,
 
 ```
-python -m satis_counter.agents --agent hermes=~/agent-counter --agent claude-code=~/cc-counter \
+python3.12 -m satis_counter.agents --agent hermes=~/agent-counter --agent claude-code=~/cc-counter \
     --check-log claude-code=/your/folder/claude-code-check/checks.jsonl --lessons-file /your/folder/lessons.jsonl
 ```
 
@@ -214,7 +215,7 @@ repeat is written down as a new lesson. Made-up data only so far.
 ## What Claude Code cost (for the page's cost line)
 
 ```
-python -m satis_counter.cost --dir ~/cc-counter --reader claude-code --projects /full/path/to/a/project/folder
+python3.12 -m satis_counter.cost --dir ~/cc-counter --reader claude-code --projects /full/path/to/a/project/folder
 ```
 
 writes `cost/runs.jsonl` into that counter folder from the usage each answer recorded in the
@@ -248,7 +249,8 @@ least that often; lines of sessions whose files are gone are kept.
 `no_lessons`, `gate_skip` (no kept step lesson names this tool), `gate_match` (one does; no
 model was asked), `same` (asked; the same kind of step), `moved_observe` (asked; another step;
 watch-only), `moved_block` (stopped once), `retry_pass` (the stopped step taken again),
-`turn_limit`, `timeout`, `model_error`, `unreadable`, `no_tool`, `internal_error`.
+`turn_limit`, `timeout`, `model_error`, `unreadable` (the model's answer could not be read),
+`no_tool` (the hook's input names no tool; input that is not JSON is logged so), `internal_error`.
 
 ## Open, to settle on a real session
 

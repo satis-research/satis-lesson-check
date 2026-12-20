@@ -38,10 +38,23 @@ Copying over the old folder would leave behind files a newer version deleted, an
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.11"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.13"`).
 
 What changed, newest first:
 
+- **From before 0.1.13** (the Hermes plugin; the Claude Code plugin is 0.1.10 because it shares
+  the same code, and nothing changes in what it does): two new settings for placing the lessons,
+  both off by default, so nothing changes unless you set one. `place_hold_out` leaves the lessons
+  out of a share of new sessions, for a comparison; `place_where: with_person` places them only in
+  sessions that are not on the platforms in `place_skip_platforms` (default `cron`)
+  ([`place.md`](place.md#holding-some-sessions-out)).
+- **New in this folder, no new plugin version:** `saved`: what a change to a scheduled job saved;
+  `saved note` records a cut by the id the token page printed
+  ([`counter.md`](counter.md#what-a-change-to-a-scheduled-job-saved-early)).
+- **From before 0.1.12:** nothing changes in what the plugin does. The folder around it changed:
+  the lesson file's commands gained `export` and `import-text`
+  ([`lesson-format.md`](lesson-format.md#taking-lessons-out-and-bringing-text-in)), and three
+  statements on the token pages and the pre-check starter were corrected.
 - **From before 0.1.11:** the check makes at most 40 model calls a day by default, not 200
   (`max_checks_per_day`, [`check.md`](check.md#settings)). On the first real agent the check ran
   far below 40 a day, and a smaller ceiling bounds the cost of a fault. A `max_checks_per_day` you
@@ -80,7 +93,7 @@ claude plugin update satis-lessons@satis --scope local
 ```
 
 Then start a new session. If the second command says "already at the latest version" and
-`claude plugin list` shows less than 0.1.7, uninstall and install again, then run the install's
+`claude plugin list` shows less than 0.1.9, uninstall and install again, then run the install's
 `claude plugin configure` line again (the third of the three commands near the top of the front
 page, also in [`claude-code.md`](claude-code.md#install-as-a-plugin-the-short-way-watch-only)): the
 install asks for nothing and only prints that the options are not set.
@@ -88,6 +101,11 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.9:** a label that ends in a line break is no longer taken as a label (the
+  lesson file's package); nothing changes in what the Claude Code hooks do.
+- **From before 0.1.8:** the lesson file's own commands gained `export` and `import-text`
+  ([`lesson-format.md`](lesson-format.md#taking-lessons-out-and-bringing-text-in)); nothing changes
+  in what the Claude Code hooks do.
 - **From before 0.1.7:** a file it shares with the Hermes plugin (`core.py`) changed with the
   Hermes check's new daily limit. The hooks' log now holds the ids of the lessons (never their
   text); nothing else changes in what the Claude Code hooks do.

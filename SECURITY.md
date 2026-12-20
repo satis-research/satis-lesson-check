@@ -50,7 +50,7 @@ For example:
 ## What to know before you rely on it
 
 - The nightly review is a model reading your chats. What it finds is only proposed; nothing it
-  wrote is checked or placed until you keep it (`python -m satis_lessons review FILE`).
+  wrote is checked or placed until you keep it (`python3.12 -m satis_lessons review FILE`).
 - With `review FILE --sheet` your own agent reads the waiting lessons and asks you once, so your
   yes passes through your agent. The tool cannot tell a real yes from an agent that ran `--keep`
   by itself; that is weaker than you at a terminal, and the terminal `review` stays. What the tool

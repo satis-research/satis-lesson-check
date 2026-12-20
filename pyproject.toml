@@ -1,0 +1,21 @@
+[project]
+name = "satis-lesson-check"
+version = "0.1.13"
+description = "See where your Hermes agent's tokens went, on one screen."
+requires-python = ">=3.12"
+dependencies = []
+license = "Apache-2.0"
+
+[project.scripts]
+satis-where = "satis_counter.where:main"
+satis-saved = "satis_counter.saved:main"
+satis-cost = "satis_counter.cost:main"
+satis-receipt = "satis_counter.receipt:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["satis_counter", "satis_lessons", "satis_lesson_check", "satis_claude_code"]
+include-package-data = false

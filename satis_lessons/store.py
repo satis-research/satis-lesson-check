@@ -100,7 +100,7 @@ def _is_date(value: Any) -> bool:
 
 
 def _is_label(value: Any) -> bool:
-    return isinstance(value, str) and bool(_LABEL.match(value))
+    return isinstance(value, str) and bool(_LABEL.fullmatch(value))
 
 
 def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
