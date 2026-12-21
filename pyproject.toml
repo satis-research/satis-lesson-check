@@ -1,6 +1,6 @@
 [project]
 name = "satis-lesson-check"
-version = "0.1.13"
+version = "0.1.15"
 description = "See where your Hermes agent's tokens went, on one screen."
 requires-python = ">=3.12"
 dependencies = []

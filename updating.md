@@ -38,10 +38,24 @@ Copying over the old folder would leave behind files a newer version deleted, an
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.13"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.15"`).
 
 What changed, newest first:
 
+- **From before 0.1.15** (the Hermes plugin; the Claude Code plugin is 0.1.13 because it shares
+  the same lesson code): `dry_run.py` exits 0 whenever it prints its report (CHECKED, `gate_skip`
+  or `no_lessons`), and 2 when the lesson file is missing, cannot be read or is not
+  `satis-lessons/1` (before: 1 for `no_lessons`, `gate_skip` and an unreadable file; see
+  [`check.md`](check.md)). A newly counted lesson whose text is exactly that of one still
+  proposed is no longer added again: the earlier one counts it in a new field, `proposed_again`,
+  and the review shows "proposed N times" ([`lesson-format.md`](lesson-format.md)). Lines already
+  in your lesson file are not changed.
+- **From before 0.1.14** (the Hermes plugin; the Claude Code plugin is 0.1.12 because it shares
+  the same code, and nothing changes in what it does): only with `place_hold_out` on. Which
+  sessions are held out is now drawn from the first byte of the session id's SHA-256 (at `0.5`,
+  odd is held out), so a different half of sessions is held out than in 0.1.13; every
+  `starts.jsonl` row names the session's `platform`; a held-out or skipped session's row carries
+  `chars` 0, and a skipped session's row its `arm` ([`place.md`](place.md#holding-some-sessions-out)).
 - **From before 0.1.13** (the Hermes plugin; the Claude Code plugin is 0.1.10 because it shares
   the same code, and nothing changes in what it does): two new settings for placing the lessons,
   both off by default, so nothing changes unless you set one. `place_hold_out` leaves the lessons
@@ -101,6 +115,11 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.13:** nothing changes in what the Claude Code hooks do; the version follows
+  the Hermes plugin's 0.1.15, whose lesson code it shares (a lesson counted again with the same
+  text is merged into the one still proposed, with a `proposed_again` count).
+- **From before 0.1.12:** nothing changes in what the Claude Code hooks do; the version follows
+  the Hermes plugin's 0.1.14, whose code it shares.
 - **From before 0.1.11:** when the session-start hook cannot read your lesson file, its one line
   now names the file and prints a `check` command for it that runs as printed from any folder
   (before, it said `python -m satis_lessons check FILE`, which stock macOS cannot run). Nothing

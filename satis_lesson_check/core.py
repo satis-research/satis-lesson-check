@@ -80,7 +80,6 @@ PLACE_WHERE = ("all", "with_person")
 DEFAULT_SKIP_PLATFORMS = ("cron",)
 #: How a platform name is logged: a harness word of at most 32 characters, else `other`.
 _PLATFORM = re.compile(r"[a-z0-9_.-]{1,32}\Z")
-HOLD_OUT_SALT = "satis-hold-out\n"  # the hold-out draw: sha256(salt + session id) % 10000
 PLACE_TIMEOUT = 2.0  # seconds to read the lesson file for a session's block; past it nothing is placed
 #: Model calls the check makes in one local day, counted from its own log; later calls that day run
 #: unchecked (`day_limit`). 0 means no limit.
@@ -1197,11 +1196,18 @@ def _logged_platform(platform: Any) -> str:
 
 def held_out(session_id: Any, share: float) -> bool:
     """Whether a session is held out of `place` at hold-out `share` (`place_hold_out`): the same answer
-    for the same session id on every call and in every section. Never for a session without an id."""
+    for the same session id on every call and in every section. Never for a session without an id.
+
+    Drawn from the first byte of the digest the rows' `session` takes its 12 hex digits from
+    (SHA-256 of the session id as UTF-8, no salt), so research computes the same arm from the id:
+    at 0.5 held out exactly when that byte is odd (research's rule, H1 addendum 2); at any other
+    share, when it is below `share * 256`."""
     if not session_id or share <= 0:
         return False
-    digest = hashlib.sha256((HOLD_OUT_SALT + str(session_id)).encode("utf-8")).hexdigest()
-    return int(digest, 16) % 10_000 < share * 10_000
+    first = hashlib.sha256(str(session_id).encode("utf-8")).digest()[0]
+    if share == 0.5:
+        return first % 2 == 1
+    return first < share * 256
 
 
 class Placer:
@@ -1233,12 +1239,13 @@ class Placer:
 
     Two settings, both off by default, decide before the file is read whether a session gets the
     block at all. `place_where: with_person`: a session whose harness `platform` is in
-    `place_skip_platforms` (`cron` by default) gets `""` and one `skipped_platform` row; every row
-    then names the `platform` (`unknown` when missing, `other` when it is not a short harness word).
+    `place_skip_platforms` (`cron` by default) gets `""` and one `skipped_platform` row. Every row
+    names the `platform` (`unknown` when missing, `other` when it is not a short harness word).
     `place_hold_out` above 0: that share of sessions with an id (`held_out`, drawn from the id, the
-    same in both sections) gets `""` and one `held_out` row with nothing about the lessons; every
-    row then carries its `arm` (`placed`, `held_out`, or `no_session_id`). The platform check comes
-    first, so a skipped session is in neither arm.
+    same in both sections) gets `""` and one `held_out` row with `chars` 0 and nothing about the
+    lessons; every row then carries its `arm` (`placed`, `held_out`, or `no_session_id`), a
+    skipped session's row too (with `chars` 0), so no session is in neither arm. A row is written
+    for every session the harness asks about, whatever its platform.
     """
 
     def __init__(self, settings: Settings, *, log_file: str | Path | None = None, section: int = 1) -> None:
@@ -1257,22 +1264,25 @@ class Placer:
         session = _info_field(info, "session_id")
         key = _hashed(session)
         head: dict[str, Any] = {"agent": self.settings.agent, "session": key, "section": self.section}
-        if self.settings.place_where == "with_person":
-            raw = _info_field(info, "platform")
-            platform = raw.strip().lower() if isinstance(raw, str) else raw
-            head["platform"] = _logged_platform(platform)
-            if isinstance(platform, str) and platform and platform in self.settings.place_skip_platforms:
-                self._log_quietly({**head, "code": "skipped_platform"})  # counted in neither arm
-                return ""
+        raw = _info_field(info, "platform")
+        platform = raw.strip().lower() if isinstance(raw, str) else raw
+        head["platform"] = _logged_platform(platform)
         share = self.settings.place_hold_out
+        arm: str | None = None
         if share > 0:
-            if key is None:
-                head["arm"] = "no_session_id"
-            elif held_out(session, share):
-                self._log_quietly({**head, "code": "held_out", "hold_out": share, "arm": "held_out"})
-                return ""
-            else:
-                head["arm"] = "placed"
+            arm = "no_session_id" if key is None else "held_out" if held_out(session, share) else "placed"
+        skip = self.settings.place_skip_platforms
+        if self.settings.place_where == "with_person" and isinstance(platform, str) and platform in skip:
+            skipped: dict[str, Any] = {**head, "code": "skipped_platform"}
+            if arm is not None:  # the session keeps its arm, so none is in neither arm
+                skipped.update({"arm": arm, "chars": 0})
+            self._log_quietly(skipped)
+            return ""
+        if arm == "held_out":
+            self._log_quietly({**head, "code": "held_out", "hold_out": share, "arm": "held_out", "chars": 0})
+            return ""
+        if arm is not None:
+            head["arm"] = arm
         row: dict[str, Any] = {**head, "order": self.settings.place_order, "topic": False}
         text = ""
         try:

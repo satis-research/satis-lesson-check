@@ -136,13 +136,19 @@ in 100 at 1, 10 and 40 rules. So:
 `place_hold_out` (a number from 0 to 1; default 0, off) leaves the lessons out of that share of
 new sessions: with `0.5`, about one new session in two gets no block. Which sessions is drawn
 from Hermes's session id, so a session gets the same answer every time it is asked, in both
-sections. A held-out session costs nothing: no block, no characters in any request. It is the
+sections: the first byte of the SHA-256 of the session id (the digest the rows' session hash is
+the first 12 hex digits of); at `0.5` a session is held out when that byte is odd, at any other
+share when it is below the share times 256. Anyone with the session ids can draw the same arms.
+A held-out session costs nothing: no block, no characters in any request. It is the
 comparison that shows whether the lessons help: the same agent, the same weeks, with and
 without them. `starts.jsonl` gets one `held_out` row for it with the session's hash, the
-`section` and the setting's value (`hold_out`), and nothing about the lessons. While it is on,
-every row also says its `arm`: `placed` (the session could have been held out and was not),
-`held_out`, or `no_session_id` (Hermes gave no id; placed as without the setting). Any value
-that is not a number from 0 to 1 is read as 0.
+`section`, the setting's value (`hold_out`) and `chars` 0, and nothing about the lessons. While
+it is on, every row also says its `arm`: `placed` (the session could have been held out and was
+not), `held_out`, or `no_session_id` (Hermes gave no id; placed as without the setting). Every
+row names the session's `platform` (below). A row is written for every session Hermes asks
+about, whatever its platform; whether Hermes asks for a sub-agent's session is read from the
+rows (`platform` `subagent`), not known here. Any value that is not a number from 0 to 1 is
+read as 0.
 
 ## Placing only where a person is
 
@@ -152,8 +158,8 @@ new session whose `platform` (the word Hermes uses for where the session runs) i
 gets no block. A scheduled job has nobody to say a lesson again, so it costs nothing there. Such
 a session gets one `skipped_platform` row with its hash and the platform's name (`other` when
 the name is not a short word of letters, digits, `_`, `.` or `-`). A session with no platform
-is placed as before, and its row says `"platform": "unknown"`. With both settings on, the
-platform is looked at first, so a skipped session is in neither arm of the comparison.
+is placed as before, and its row says `"platform": "unknown"`. With both settings on, a
+skipped session's row still says its arm, with `chars` 0.
 
 ## The settings for placing
 

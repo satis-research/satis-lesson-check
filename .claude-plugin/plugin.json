@@ -1,6 +1,6 @@
 {
   "name": "satis-lessons",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "displayName": "Satis lessons",
   "description": "Places the lessons from your own lesson file (and, if you choose, what you wrote about yourself) at the start of each session, and notes when a planned tool call is one a lesson is about. Watch-only: it never stops a call. No network, no model call.",
   "author": { "name": "Satis" },

@@ -47,6 +47,7 @@ Python).
 | `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
 | `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it: the person's own words, rule 8). | `written` |
 | `proposed_on` | no | The day a counter added it as `proposed`, `YYYY-MM-DD` (from version 0.1.10). | not recorded |
+| `proposed_again` | no | A whole number, 0 or more: how many times a counter proposed this lesson's text again, exactly, while it was still `proposed` (set by the importing tool; the lesson is then shown as proposed `1 + proposed_again` times). The later proposals are not added as lessons of their own, and their repeats are noted on this one. | `0` |
 | `kept_on` | no | The day `review` kept it, `YYYY-MM-DD`. | not recorded (kept by hand, or before this field) |
 | `kept_via` | no | How `review` kept it: `sheet` (the person answered their own agent, which ran the sheet's line), `piles` (one answer for a pile at the terminal), `single` (one by one at the terminal), `by hand` (`--keep` without `--via`). A record, not a proof: see `--sheet` below. | not recorded |
 

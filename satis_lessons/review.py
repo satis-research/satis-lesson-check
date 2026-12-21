@@ -165,6 +165,19 @@ def times_said(lesson: Mapping[str, Any]) -> int:
     return 1 + sum(e.get("n", 1) for e in lesson.get("said_again", []) if isinstance(e, dict))
 
 
+def times_proposed(lesson: Mapping[str, Any]) -> int:
+    """How often the counter proposed this text: the first time and every time it came again with the
+    same text (`proposed_again`)."""
+    again = lesson.get("proposed_again", 0)
+    return 1 + (again if s._is_int(again) and again > 0 else 0)
+
+
+def proposed_words(lesson: Mapping[str, Any]) -> str:
+    """`proposed N times; ` when the same text was proposed more than once, else nothing."""
+    n = times_proposed(lesson)
+    return f"proposed {n} times; " if n > 1 else ""
+
+
 def waiting(store: s.Store) -> list[dict[str, Any]]:
     """The proposed lessons a tool wrote, the most often said first, then the most recently said. A
     lesson in the person's own words (`store.own_words`) is never offered, whatever its `state`."""
@@ -292,8 +305,8 @@ def shown(lesson: Mapping[str, Any], words: str | None = None) -> list[str]:
         if part
     )
     lines = [
-        f"Lesson {lesson['id']}: by the counter's reading you said this {n} time{'' if n == 1 else 's'}"
-        + (f" ({where})" if where else ""),
+        f"Lesson {lesson['id']}: {proposed_words(lesson)}by the counter's reading you said this {n} "
+        f"time{'' if n == 1 else 's'}" + (f" ({where})" if where else ""),
         f"  the lesson, as a model wrote it: {printable(lesson['text'])}",
     ]
     if about:

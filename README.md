@@ -6,14 +6,14 @@ for agents, scheduled jobs, background calls) over the last 3 days; any agent it
 with what keeps retrying against a used-up plan (its tasks and its jobs that ran in the last day) and
 how to stop it; and at most three changes that keep what the agents do, such as a pre-check for a
 scheduled job whose runs mostly said nothing. No model call, nothing sent, nothing written, no
-plugin; Python 3.11 or later:
+plugin; Python 3.11 or later (where a line says `python3.12`, type yours, such as `python3.11`):
 
 ```sh
 git clone https://github.com/satis-research/satis-lesson-check
 cd satis-lesson-check
 python3.12 -m satis_counter.where --home ~/.hermes
 ```
-
+With `uv`, no clone: `uvx --from git+https://github.com/satis-research/satis-lesson-check satis-where --home ~/.hermes` (`--sample` instead of `--home` prints a made-up agent's page).
 What the agent itself cost, by day and class: `python3.12 -m satis_counter.cost --dir ~/agent-counter --state-db ~/.hermes/state.db` ([what it counts](counter.md#what-the-agent-itself-cost)).
 - The token page and `cost` need nothing: no key, no model, nothing sent.
 - The nightly review needs the `claude` command, signed in (or `--ask-command`).
@@ -38,11 +38,11 @@ option: [Where the tokens went](counter.md#where-the-tokens-went).
    python3.12 -m satis_counter.saved --home ~/.hermes --dir ~/agent-counter
    ```
 
-The last page sets the page's forecast beside the tokens a day measured before and after the cut, and counts the days after
-that were below every day before; it counts full days only: from the day after the cut to the day before the agent's last run,
+The last page sets the page's forecast beside what was measured before and after the cut (in tokens weighted by list price, as the token page ranks its cuts; per day, or per run for a job that does not run every day),
+and counts the days after that were below every day before; it counts full days only: from the day after the cut to the day before the agent's last run,
 so after seven days it shows five or six. It subtracts what the add-on itself used, and names any part of that it cannot know.
-It is a before/after count on one agent, not an experiment, and it does not say the work stayed as good. If your agent's log
-keeps less than a week, run command 3 once midweek too; it keeps the days it has read. What we ask back: [Feedback](#feedback).
+It is a before/after count on one agent, not an experiment (on our own agent a fall that came first would have swamped it: [`proof.md`](proof.md)), and it does not say the work stayed as good. If your agent's log
+keeps less than a week, run command 3 once midweek too; it keeps the days it has read (days it missed are named on the page and left out). What we ask back: [Feedback](#feedback).
 
 **Second, the lessons, for people who corrected their agent on the same thing twice.** It proposes
 each correction as a one-sentence lesson in a file on your machine, puts the ones you keep in front
@@ -55,7 +55,7 @@ Corrections
   stretches of work in these days: 7; reviewed so far: 7
   times the person corrected the agent: 6 (0.9 a stretch)   (the 7 days before: 11 in 7 stretches, 1.6 a stretch)
   of them, a mistake already corrected before: 1 of 6 (17%)   (before: 5 of 11 (45%))
-  new lessons written from these days: 5; lessons kept in all, since the start: 18
+  new lessons written from these days: 5; lessons the nightly review holds in all, since the start: 18
 ```
 
 Status: **an early release for testers.** Everything is off until you turn it on, and starts
@@ -256,7 +256,7 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.13"`): move the
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.15"`): move the
   old folder out of `plugins/` (never beside the new one), copy the new one, restart:
   [the commands](updating.md#the-hermes-plugin).
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then
@@ -295,21 +295,21 @@ lesson file. (Every `python -m ...` command on these pages is run from inside th
 | [`satis_lesson_check/README.md`](satis_lesson_check/README.md) | the plugin's own page, as a Hermes plugin catalog shows it |
 | [`claude-code.md`](claude-code.md) | the two Claude Code hooks, the plugin install, what each writes where |
 | [`lesson-format.md`](lesson-format.md), [`about-format.md`](about-format.md) | the two file formats, written so another tool can read and write them |
-| [`sample-receipt.txt`](sample-receipt.txt) | the weekly page on made-up data |
+| [`sample-receipt.txt`](sample-receipt.txt), [`proof.md`](proof.md) | the weekly page on made-up data; what the add-on cost on our own agent, and why it claims no saving yet |
 | [`SECURITY.md`](SECURITY.md) | reporting a vulnerability in private; what is in scope |
 
 ## Feedback
 
 **After the week in three commands, what we would like back**, as an issue on this repository: the
 `saved` page as printed (counts and short ids, no names, no text; leave `--with-text` off), or four
-numbers from it (the forecast a day, the measured median a day, the days after, how many were below
+numbers from it (the forecast a day, the measured median (or mean) a day, the days after, how many were below
 every day before), and one sentence: did the job still do its work? If you ran only the token page:
 was the total close to what your provider shows, and was any line wrong or hard to understand?
 
 **After a week, what we would like back.** Run `python3.12 -m satis_counter.receipt --dir <your counter
 folder>` and paste the page it prints into an issue on this repository (leave `--with-text` off). The
 page holds counts, dates and the label you gave your agent; never a lesson, a message, a tool
-argument, a file name or a model's name. If you would rather not paste it, five numbers are enough: nights
-reviewed, corrections found, lessons kept, how many came back, and the review's input tokens. And one
-sentence the page cannot give us: was any lesson wrong, or not something you actually said? Please do
-not send sessions, lessons or the log itself.
+argument, a file name or a model's name. If you would rather not paste it, five numbers are enough:
+nights reviewed, corrections found, lessons the review holds, how many came back, and the review's
+input tokens. And one sentence the page cannot give us: was any lesson wrong, or not something you
+actually said? Please do not send sessions, lessons or the log itself.

@@ -168,7 +168,14 @@ def _group(folder: Path, group: str | None) -> str:
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A number read from a record; NaN and Infinity (which `json` reads) count as missing (build 56)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _by_number(pair: list[Any]) -> tuple[bool, float, str]:
@@ -274,6 +281,8 @@ def _usage(folder: Path, start: float, end: float) -> dict[str, int]:
         "failed": sum(1 for row in rows if row.get("err")),
         "input": total("inp", "cread", "cwrite"),
         "output": total("out"),
+        # rows the add-on counted from characters (`--ask-command` reports no token counts)
+        "estimated": sum(1 for row in rows if row.get("est") is True),
     }
 
 
@@ -387,10 +396,11 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
     except (cost_ledger.CostLedgerError, session_cost.SessionCostError) as error:
         raise ReceiptError(str(error).replace(str(folder), folder.name)) from None
     covered = [run["day"] for run in runs if run["day"]]
-    left_out = 0
+    left_out, made = 0, None
     try:  # the cost command's note on what it did not open (a reader of session files writes it)
         noted = json.loads((folder / "cost" / "coverage.json").read_text(encoding="utf-8"))
         left_out = noted.get("helper_files_not_read", 0) if isinstance(noted, dict) else 0
+        made = noted.get("made") if isinstance(noted, dict) else None
     except (OSError, ValueError):
         pass
     if isinstance(left_out, bool) or not isinstance(left_out, int):
@@ -410,6 +420,8 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
         "covers_from": min(covered, default=None),
         "covers_to": max(covered, default=None),
         "helper_files_not_read": left_out,
+        # the day the cost command last read the log (its `made`): the record ends where the log did then
+        "read_on": made[:10] if isinstance(made, str) else None,
         "now": now,
         "before": before,
     }
@@ -597,20 +609,32 @@ def _tokens_period(
 
 
 def _tokens(
-    homes: list[str] | None, state_dbs: list[str] | None, until: date, days: int
+    homes: list[str] | None,
+    state_dbs: list[str] | None,
+    until: date,
+    days: int,
+    today_partial: bool = False,
 ) -> dict[str, Any] | None:
     """The token page's count for the period and the one before, from the agents' own database.
 
     None without a home and a database: `where.read` would then read `~/.hermes` on its own.
     A `where.WhereError` (a ValueError) goes up to `main`, which prints its one line.
+    `today_partial`: the period's last day is today, still running; then also `today` alone and, with
+    more than one day, the complete days before it (`complete`) and as many days before them.
     """
     if not homes and not state_dbs:
         return None
     last = until - timedelta(days=1)
-    return {
+    got = {
         "now": _tokens_period(homes, state_dbs, last, days),
         "before": _tokens_period(homes, state_dbs, last - timedelta(days=days), days),
     }
+    if today_partial:
+        got["today"] = _tokens_period(homes, state_dbs, last, 1)
+        if days > 1:
+            got["complete"] = _tokens_period(homes, state_dbs, last - timedelta(days=1), days - 1)
+            got["complete_before"] = _tokens_period(homes, state_dbs, last - timedelta(days=days), days - 1)
+    return got
 
 
 def _placed(
@@ -659,13 +683,33 @@ def gather(
     homes: list[str] | None = None,
     state_dbs: list[str] | None = None,
     place_sections: int = 1,
+    today_partial: bool = False,
 ) -> dict[str, Any]:
-    """Everything the page says, as numbers: this week and the same number of days before it."""
+    """Everything the page says, as numbers: this week and the same number of days before it.
+
+    `today_partial`: the period ends today (the counter's first day), so the token lines split today
+    off. Before the first night (no review file, but a cost record), a reduced found: the cost record
+    and the token lines only (`before_first_night`)."""
     folder = Path(folder).expanduser()
     if not folder.is_dir():
         raise ReceiptError("no such folder (give the counter's --dir)")
     if days < 1:
         raise ReceiptError("--days is 1 or more")
+    if (
+        group is None
+        and not any(folder.glob("review/*.review.nights.jsonl"))
+        and (folder / "cost" / "runs.jsonl").is_file()
+    ):
+        got = _tokens(homes, state_dbs, until, days, today_partial)
+        return {
+            **({"tokens": got} if got is not None else {}),
+            "before_first_night": True,
+            "agent": agent,
+            "from": (until - timedelta(days=days)).isoformat(),
+            "to": (until - timedelta(days=1)).isoformat(),
+            "days": days,
+            "cost": _cost(folder, prices, until, days),
+        }
     group = _group(folder, group)
     end = datetime.combine(until, datetime.min.time()).timestamp()
     start = datetime.combine(until - timedelta(days=days), datetime.min.time()).timestamp()
@@ -673,7 +717,7 @@ def gather(
     review = _review(folder, group, start, end, before)
     review_before = _review(folder, group, before, start, before)
     own = _about_file(about_file, starts_log, lessons_file, until, days)
-    got = _tokens(homes, state_dbs, until, days)
+    got = _tokens(homes, state_dbs, until, days, today_partial)
     if place_sections not in (1, 2):
         raise ReceiptError("--place-sections is 1 or 2")
     check = _check(check_log, start, end)
@@ -802,9 +846,12 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
                 f"; the cost record starts on {cost['covers_from']}, so that is "
                 f"{held} of those {days} days, not a like-for-like period"
             )
+    what = "all model calls"
+    if found.get("tokens"):  # two records on one page: say which one this line counts
+        what += f", in the cost record ({_record_source(found)})"
     lines = [
         head,
-        f"  all model calls: {_amount(total, priced)}, {total['calls']:,} calls   ({earlier})",
+        f"  {what}: {_amount(total, priced)}, {total['calls']:,} calls   ({earlier})",
     ]
     if priced and total["unpriced_runs"]:
         lines.append(
@@ -857,19 +904,38 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
             f"  The cost record starts on {cost['covers_from']}: earlier days are not in these lines."
         )
     if cost["covers_to"] and cost["covers_to"] < found["to"]:
-        lines.append(
-            f"  The cost record ends on {cost['covers_to']}: run {_cost_cmd(found)} again "
-            "(your own folder if it differs)."
-        )
+        read_on = cost.get("read_on")
+        if found.get("record_just_read"):  # `cost`'s own page: it has just read the log to its end
+            read_on = read_on or date.fromtimestamp(time.time()).isoformat()
+        if read_on and (found.get("record_just_read") or read_on > found["to"]):
+            # read after the period's last day: running `cost` again would find no later call
+            source = "the session files" if found.get("agent") == "claude-code" else "the log"
+            lines.append(
+                f"  The cost record ends on {cost['covers_to']}: {source} held no later model call when it "
+                f"was read ({read_on})."
+            )
+        else:
+            lines.append(
+                f"  The cost record ends on {cost['covers_to']}: run {_cost_cmd(found)} again "
+                "(your own folder if it differs)."
+            )
     if cost["helper_files_not_read"]:
         lines.append(
             HELPERS_LEFT_OUT.format(
                 n=cost["helper_files_not_read"], were="was" if cost["helper_files_not_read"] == 1 else "were"
             )
         )
-    lines.append("  A run that ended with nothing still looked at something: its cost is the most a cheaper")
-    lines.append("  first look could save, not a saving.")
+    if nothing["runs"]:  # the footnote is on the runs that ended with nothing: only when there are some
+        lines.append(
+            "  A run that ended with nothing still looked at something: its cost is the most a cheaper"
+        )
+        lines.append("  first look could save, not a saving.")
     return lines
+
+
+def _record_source(found: dict[str, Any]) -> str:
+    """Where the cost record was read from, by the receipt's label."""
+    return "from the session files" if found.get("agent") == "claude-code" else "from the log"
 
 
 def _token_lines(found: dict[str, Any]) -> list[str]:
@@ -882,8 +948,11 @@ def _token_lines(found: dict[str, Any]) -> list[str]:
     def share(period: dict[str, Any]) -> str:
         return f"{round(100 * period['cache_read'] / period['tokens'])}%" if period["tokens"] else "-"
 
-    diff = now["tokens"] - was["tokens"]
-    change = f"{diff:,} more" if diff > 0 else f"{-diff:,} fewer" if diff < 0 else "the same"
+    def change_of(new: dict[str, Any], old: dict[str, Any]) -> str:
+        diff = new["tokens"] - old["tokens"]
+        return f"{diff:,} more" if diff > 0 else f"{-diff:,} fewer" if diff < 0 else "the same"
+
+    change = change_of(now, was)
     agents = now["agents_read"] + now["agents_not_read"]
     not_read = f"; {now['agents_not_read']} of {agents} agents not read" if now["agents_not_read"] else ""
     if now["scheduled_runs"] is None:
@@ -901,9 +970,40 @@ def _token_lines(found: dict[str, Any]) -> list[str]:
             runs += f" (not known for {now['no_fire_file']} agents: no per-fire file)"
     head = "Tokens, from the agents' own database (the token page's count"
     head += "; the cost lines above read the log)" if found.get("cost") is not None else ")"
+    cost = found.get("cost")
+    # two records on one page: the line says which one it counts
+    what = "all tokens, in the agent's database" if cost is not None else "all tokens"
+    if "today" in got:  # the counter's first day: today is still running, so it is not compared
+        totals = [
+            f"  {what}: {now['tokens']:,}, today so far included (partial: {got['today']['tokens']:,})"
+            + not_read
+        ]
+        if "complete" in got:
+            done, done_before, n = got["complete"], got["complete_before"], days - 1
+            totals.append(
+                f"  the {n} complete days before today: {done['tokens']:,}   (the {n} days before them: "
+                f"{done_before['tokens']:,}; {change_of(done, done_before)})"
+            )
+        else:
+            totals.append("  no complete day on this page yet to compare (today is partial)")
+    else:
+        totals = [
+            f"  {what}: {now['tokens']:,}   (the {days} days before: {was['tokens']:,}; {change}{not_read})"
+        ]
+    if (
+        cost is not None
+        and cost["covers_from"]
+        and cost["covers_from"] <= found["from"]
+        and cost["covers_to"] >= found["to"]
+        and cost["now"]["total"]["tokens"] != now["tokens"]
+    ):
+        totals.append(
+            f"  the cost record above has {cost['now']['total']['tokens']:,} tokens for the same days: the "
+            "two count different records"
+        )
     return [
         head,
-        f"  all tokens: {now['tokens']:,}   (the {days} days before: {was['tokens']:,}; {change}{not_read})",
+        *totals,
         f"  read from the cache: {share(now)} of them   (before: {share(was)})",
         runs,
         f"  the detail: python3.12 -m satis_counter.where --to {found['to']} --days {days} "
@@ -1068,7 +1168,37 @@ def _heading_name(found: dict[str, Any]) -> str:
     return label if found["group"] == "agent" and label != "hermes" else found["group"]
 
 
+def _estimated(usage: dict[str, Any]) -> str:
+    """The end of the nightly review's line when some of its token counts were made from characters."""
+    some = usage.get("estimated", 0)
+    if not some:
+        return ""
+    if some == usage["calls"]:
+        return (
+            f" (estimated from characters, {CHARS_PER_TOKEN} a token: --ask-command reports no token counts)"
+        )
+    return f" ({some} of them estimated from characters, {CHARS_PER_TOKEN} a token)"
+
+
+def _before_first_night(found: dict[str, Any], *, with_text: bool) -> str:
+    """The page for a folder with a cost record and no finished night: the cost section, the token lines."""
+    lines = [
+        f"Weekly receipt, before the first night: {found['from']} to {found['to']} ({found['days']} days)",
+        "Counts and dates only."
+        if not with_text
+        else "THIS PAGE HOLDS TEXT FROM YOUR CHATS (--with-text). Share the plain page instead.",
+        "The lessons part starts after the first night, which needs a model (`claude`, or --ask-command).",
+        "",
+        *_cost_lines(found, with_text=with_text),
+    ]
+    if found.get("tokens"):
+        lines += ["", *_token_lines(found)]
+    return "\n".join(lines)
+
+
 def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
+    if found.get("before_first_night"):
+        return _before_first_night(found, with_text=with_text)
     now, was = found["review"], found["review_before"]
     lines = [
         f"Weekly receipt: {_heading_name(found)}, {found['from']} to {found['to']} ({found['days']} days)",
@@ -1088,10 +1218,10 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         f"`{_heading_name(found)}` here.",
         "The person: whoever chats with it. A stretch: one run of chats with no pause over 4 hours.",
         "A correction: a place where the person told the agent it had done or said something wrong.",
-        "A lesson: one sentence the nightly review keeps from a correction, in a file on the owner's",
-        "machine. Came back: a later correction of a mistake a kept lesson already covers, at any",
-        "time after that lesson was written. All of these are a model's reading of the chats, once",
-        "a night; nobody checked them by hand.",
+        "A lesson: one sentence the nightly review holds from a correction, in a file on the owner's",
+        "machine. Came back: a later correction of a mistake a lesson the nightly review holds already",
+        "covers, at any time after that lesson was written. All of these are a model's reading of the",
+        "chats, once a night; nobody checked them by hand.",
         "",
         "Corrections",
         f"  stretches of work in these days: {now['stretches']}; reviewed so far: {now['reviewed']}"
@@ -1110,12 +1240,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             else []
         ),
         f"  new lessons written from these days: {now['new_lessons']}; "
-        + (
-            "lessons the nightly review holds in all"
-            if (found.get("lesson_file") or {}).get("read")
-            else "lessons kept in all"
-        )
-        + f", since the start: {now['lessons']}",
+        f"lessons the nightly review holds in all, since the start: {now['lessons']}",
     ]
     few = [n for n in (now["corrections"], was["corrections"]) if n < ENOUGH]
     if few:
@@ -1191,7 +1316,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "stretches they reviewed: the first night reads the stored history in one go, and a stretch",
         "with nothing to review, or already reviewed, costs no call)",
         f"  nightly review: {usage['calls']} model calls ({usage['failed']} failed), "
-        f"{usage['input']:,} input tokens, {usage['output']:,} output tokens",
+        f"{usage['input']:,} input tokens, {usage['output']:,} output tokens" + _estimated(usage),
     ]
     if check is not None and check["asked"]:
         lines.append(
@@ -1222,8 +1347,10 @@ def _placed_lines(found: dict[str, Any]) -> list[str]:
     """The placed lessons, counted by `saved`'s rule, and the closing line that adds up all the add-on
     used (no claim of a saving). Counts only."""
     placed, total = found["placed"], found["own_total"]
+    from . import saved  # here, not at the top: `saved` imports this module
+
     if not placed["known"]:
-        lines = [f"  placed lessons: not known ({placed['why']})"]
+        lines = [f"  placed lessons: {saved.uncounted_words('placed', placed)}"]
     elif placed.get("rule") == "per_session" and not placed["sessions"]:
         lines = ["  placed lessons: 0 tokens (no session on these days was given lessons)"]
     elif placed.get("rule") == "per_session":
@@ -1241,7 +1368,12 @@ def _placed_lines(found: dict[str, Any]) -> list[str]:
     close = f"  all the add-on used, counted: about {total['tokens']:,} tokens"
     if total["not_known"]:
         names = {"placed": "the placed lessons"}
-        close += "; not known: " + ", ".join(names[key] for key in total["not_known"])
+        given = [names[key] for key in total["not_known"] if saved.none_counted(found[key])]
+        unknown = [names[key] for key in total["not_known"] if not saved.none_counted(found[key])]
+        if given:
+            close += "; none counted (no file given): " + ", ".join(given)
+        if unknown:
+            close += "; not known: " + ", ".join(unknown)
     agent = (found.get("tokens") or {}).get("now", {}).get("tokens")
     if agent:
         share = round(100 * total["tokens"] / agent, 1)
@@ -1332,7 +1464,10 @@ def main(argv: list[str] | None = None) -> int:
             homes=args.home,
             state_dbs=args.state_db,
             place_sections=args.place_sections,
+            today_partial=first_day,
         )
+        if args.said_no and found.get("before_first_night"):
+            _group(Path(args.dir).expanduser(), None)  # no night to count: today's refusal
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)
         return 2
@@ -1341,8 +1476,9 @@ def main(argv: list[str] | None = None) -> int:
         return _said_no(found)
     if args.json:
         for period in ("review", "review_before"):
-            found[period] = {key: value for key, value in found[period].items() if key != "texts"}
-        if found["lesson_file"]:
+            if period in found:
+                found[period] = {key: value for key, value in found[period].items() if key != "texts"}
+        if found.get("lesson_file"):
             found["lesson_file"].pop("texts", None)
         if found.get("about"):
             found["about"].pop("lines", None)

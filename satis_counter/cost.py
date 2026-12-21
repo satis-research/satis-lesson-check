@@ -10,7 +10,9 @@ could not be read, and which database the folder counts: a salted hash of its fu
 path; a folder that counts another database is refused). No message, prompt or reply is written:
 the only text read is a scheduled run's last reply, tested in memory for the agent's "nothing to
 report" marker. The weekly receipt (`python3.12 -m satis_counter.receipt`) reads
-these files; give it `--prices FILE` for money, else it shows tokens.
+these files; give it `--prices FILE` for money, else it shows tokens. After writing them, `cost`
+prints the receipt's own cost section for the `--days` (default 7) days before `--until` (default:
+today), then one line a day; it needs no key and no finished night.
 
 How a run is classed, from the session's `source`: `cron` is "scheduled", `kanban` and
 `subagent` are "sub-agent", `oneshot` is "oneshot", every other source is "interactive"
@@ -74,7 +76,7 @@ import re
 import secrets
 import sqlite3
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,14 @@ CHATS = "interactive"
 SILENT = {"[SILENT]", "SILENT", "NO_REPLY", "NO REPLY"}
 #: The harness's session total holds the task-less rows and these tasks' rows.
 IN_TOTAL = ("cache_warm",)
+#: The words for the side-call rows' kinds on the count line; any other task is "other" (a task name
+#: from the database is never printed).
+AUX_WORDS = {
+    "background_review": "background review",
+    "cache_warm": "cache refresh",
+    "compression": "summary",
+    "title_generation": "title",
+}
 
 CALL = re.compile(
     r"^(\d{4}-\d\d-\d\d) \d\d:\d\d:\d\d,\d+ INFO \[([^\]]*)\] agent\.conversation_loop: API call #(\d+): "
@@ -285,7 +295,10 @@ def make_runs(
         if made_a_call(db_path) is False:
             raise CostError(NO_CALL_YET)
         raise CostError(NO_CALL_LINE)
-    db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:  # build 56 (L6c): one line, not a traceback
+        raise CostError("the agent's database cannot be read") from None
     try:
         have = _columns(db, "sessions")
         if not {"id", "source"} <= have:
@@ -399,6 +412,7 @@ def make_runs(
         return {"session": _key(sid)} | ({"session_class": kind_of(sid)} if sid in sessions else {})
 
     mismatched = from_database = 0
+    by_task: dict[str, int] = {}
     for key, (n, inp, out, cr, cw) in sorted(aux.items()):
         sid, task, model = key
         kind = f"auxiliary: {task}"
@@ -422,6 +436,7 @@ def make_runs(
         if day is None or not days[0] <= day <= days[-1]:
             continue  # no time for it inside the days the log covers
         from_database += 1
+        by_task[task] = by_task.get(task, 0) + 1
         rows.append(
             {"class": kind, "model": model or None, "day": day, "calls": n}
             | {"usage": _usage(inp, cw, cr, out), "in_harness_total": counted}
@@ -450,6 +465,7 @@ def make_runs(
         "review_rows_whose_logged_sums_differ": mismatched,
         "auxiliary_rows_in_database": len(aux),
         "auxiliary_lines_from_database": from_database,
+        "auxiliary_lines_from_database_by_task": by_task,
     }
     return rows, coverage
 
@@ -617,13 +633,38 @@ def merge_sessions(
 
 
 def merge(
-    old: list[dict[str, Any]], new: list[dict[str, Any]], coverage: dict[str, Any]
+    old: list[dict[str, Any]],
+    new: list[dict[str, Any]],
+    coverage: dict[str, Any],
+    old_coverage: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Lines of days before what the log now covers are kept; every later day is written afresh."""
-    kept = [row for row in old if isinstance(row.get("day"), str) and row["day"] < coverage["from"]]
+    """Lines of days before what the log now covers are kept; every later day is written afresh.
+
+    Build 54 (review H2): when the record kept from before ends more than a day before the log's first
+    day now, the days between were in no log `cost` read (the log rotated past them). They go into
+    `coverage["gaps"]` as [from, to], with the log's first day, which it holds only the end of; a gap
+    noted before is kept while it is before the log's first day. Readers count no gap day as a day."""
+    start = coverage["from"]
+    kept = [row for row in old if isinstance(row.get("day"), str) and row["day"] < start]
     if kept:
         coverage["from"] = min(row["day"] for row in kept)
         coverage["kept_from_earlier_runs"] = len(kept)
+    earlier = old_coverage if isinstance(old_coverage, dict) else {}
+    gaps = [
+        [lo, min(hi, start)]
+        for lo, hi in (g for g in earlier.get("gaps") or [] if isinstance(g, list) and len(g) == 2)
+        if isinstance(lo, str) and isinstance(hi, str) and lo < start
+    ]
+    last = earlier.get("to")
+    if kept and isinstance(last, str) and isinstance(start, str):
+        try:
+            after_last = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
+        except ValueError:
+            after_last = None
+        if after_last is not None and after_last < start:
+            gaps.append([after_last, start])
+    if gaps:
+        coverage["gaps"] = gaps
     return kept + new
 
 
@@ -646,11 +687,89 @@ def parser() -> argparse.ArgumentParser:
         "--helper-usage", action="store_true",
         help="with --reader claude-code: also take the token counts (only) from helper agents' own files",
     )  # fmt: skip
+    # the receipt's own help texts: the cost section printed below the count line is the receipt's
+    p.add_argument("--until", help="the day after the last day counted, YYYY-MM-DD (default: today)")
+    p.add_argument("--days", type=int, default=7, help="days in the period (default 7)")
+    p.add_argument("--prices", help="a price file, for money in the agent's cost lines (else tokens)")
+    p.add_argument("--with-text", action="store_true", help="add the names of scheduled jobs")
     return p
+
+
+def section(
+    folder: Path, *, until: date, days: int, prices: Path | None, agent: str, with_text: bool
+) -> list[str]:
+    """The receipt's cost section for the `days` whole days before `until`, by the receipt's own code,
+    then one line a day; one line when the record has no day in the period."""
+    from . import receipt
+
+    cost = receipt._cost(folder, prices, until, days)
+    if cost is None:
+        return []
+    first = until - timedelta(days=days)
+    runs = receipt.cost_ledger.read_runs(folder / "cost" / "runs.jsonl")
+    if not any(run["day"] and first.isoformat() <= run["day"] < until.isoformat() for run in runs):
+        if not cost["covers_from"]:
+            return [f"No model call in the last {days} days in the record."]
+        after = (date.fromisoformat(cost["covers_to"]) + timedelta(days=1)).isoformat()
+        return [
+            f"No model call in the last {days} days in the record "
+            f"(it covers {cost['covers_from']} to {cost['covers_to']}); "
+            f"give --until {after} to see its last {days} days."
+        ]
+    sheets: dict[str, Any] = {}
+    if prices is not None:
+        sheets, _lifetime = receipt.session_cost.read_prices(Path(prices).expanduser())
+    found = {
+        "cost": cost,
+        "days": days,
+        "from": first.isoformat(),
+        "to": (until - timedelta(days=1)).isoformat(),
+        "agent": agent,
+        # it has just read the log (or the session files) to its end: a later day is not in it
+        "record_just_read": True,
+    }
+    lines = receipt._cost_lines(found, with_text=with_text)
+    lines.append("  by day (money; calls):" if cost["priced"] else "  by day (tokens; calls):")
+    for n in range(days):
+        day = first + timedelta(days=n)
+        if not cost["covers_from"] or not cost["covers_from"] <= day.isoformat() <= cost["covers_to"]:
+            lines.append(f"    {day.isoformat()}: not in the cost record")
+            continue
+        # the same rows the section's total sums: the runs whose day is this day
+        total = receipt._cost_period(runs, sheets, day, day + timedelta(days=1))["total"]
+        lines.append(
+            f"    {day.isoformat()}: {receipt._amount(total, cost['priced'])}; "
+            f"{total['calls']:,} call{'' if total['calls'] == 1 else 's'}"
+        )
+    # the names a price file has to give: the owner's setup, so only with --with-text
+    if with_text:
+        earlier = (first - timedelta(days=days)).isoformat()
+        models = sorted(
+            {
+                run.get("model") or "(not recorded)"
+                for run in runs
+                if run["day"] and earlier <= run["day"] < until.isoformat() and run.get("calls", 1) > 0
+            }
+        )
+        lines.append(
+            f"  models counted in these days and the days before: {', '.join(models)} "
+            "(a --prices file names them)"
+        )
+    else:
+        lines.append("  model names: shown with --with-text (a --prices file names them)")
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        until = date.fromisoformat(args.until) if args.until else date.fromtimestamp(time.time())
+    except ValueError as error:
+        print(f"satis_counter.cost: --until: {error}", file=sys.stderr)
+        return 2
+    if args.days < 1:
+        print("satis_counter.cost: --days is 1 or more", file=sys.stderr)
+        return 2
     db = Path(args.state_db).expanduser()
     logs = (
         [Path(p).expanduser() for p in args.log]
@@ -687,7 +806,15 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if isinstance(row, dict):
                 old.append(row)
-    rows = merge(old, rows, coverage) if marks is None else merge_sessions(old, rows, marks, coverage)
+    old_coverage = None
+    if marks is None:
+        with contextlib.suppress(OSError, ValueError):
+            old_coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    rows = (
+        merge(old, rows, coverage, old_coverage)
+        if marks is None
+        else merge_sessions(old, rows, marks, coverage)
+    )
     coverage["made"] = time.strftime("%Y-%m-%d %H:%M")
     for name, text in (
         ("runs.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)),
@@ -700,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     if marks is not None:
         left = coverage["helper_files_not_read"]
         print(
-            f"{len(rows):,} line{'' if len(rows) == 1 else 's'} for {coverage['from']} to {coverage['to']}: "
+            f"{_lines_in_record(rows, coverage)}: "
             f"{coverage['calls']:,} model call{'' if coverage['calls'] == 1 else 's'} in "
             f"{coverage['sessions_with_calls']:,} "
             f"session{'' if coverage['sessions_with_calls'] == 1 else 's'}, "
@@ -726,17 +853,101 @@ def main(argv: list[str] | None = None) -> int:
                 else ""
             )
         )
-        return 0
+        return _print_section(args, out.parent, until, "claude-code")
     sessions, reviews = coverage["sessions_with_calls"], coverage["reviews_logged"]
-    side = coverage.get("auxiliary_lines_from_database", 0)
     print(
-        f"{len(rows):,} line{'' if len(rows) == 1 else 's'} for {coverage['from']} to {coverage['to']}: "
+        f"{_lines_in_record(rows, coverage)}: "
         f"{coverage['calls']:,} model call{'' if coverage['calls'] == 1 else 's'} "
         f"in {sessions:,} session{'' if sessions == 1 else 's'}, {reviews:,} background "
-        f"review{'' if reviews == 1 else 's'} in the log"
-        + (f"; {side:,} side-call row{'' if side == 1 else 's'} from the database" if side else "")
-        + "."
+        f"review{'' if reviews == 1 else 's'} in the log" + _side_rows(coverage) + "."
     )
+    others = other_profiles(db)
+    if others:
+        names = f" ({', '.join(others)})" if args.with_text else ""
+        print(
+            f"This home has {len(others)} other profile{'' if len(others) == 1 else 's'}{names}, not counted "
+            "here; count one with its own --dir and --state-db profiles/NAME/state.db."
+        )
+    return _print_section(args, out.parent, until, "hermes")
+
+
+def _lines_in_record(rows: list[dict[str, Any]], coverage: dict[str, Any]) -> str:
+    """The count line's start: whose lines these are (the cost record's, not the log's), and their days."""
+    days = f"{coverage['from']} to {coverage['to']}"
+    if len(rows) == 1:
+        return f"1 line in the cost record for {days}"
+    return f"{len(rows):,} lines in the cost record for {days}"
+
+
+def _side_rows(coverage: dict[str, Any]) -> str:
+    """The count line's part on the side-call rows taken from the database, by kind in fixed words."""
+    side = coverage.get("auxiliary_lines_from_database", 0)
+    if not side:
+        return ""
+    kinds: dict[str, int] = {}
+    for task, n in (coverage.get("auxiliary_lines_from_database_by_task") or {}).items():
+        word = AUX_WORDS.get(task, "other")
+        kinds[word] = kinds.get(word, 0) + n
+    if len(kinds) == 1:
+        ((word, n),) = kinds.items()
+        return f"; {n:,} {word} row{'' if n == 1 else 's'} from the database"
+    order = [*AUX_WORDS.values(), "other"]
+    parts = ", ".join(f"{kinds[word]:,} {word}" for word in order if word in kinds)
+    return f"; {side:,} side-call row{'' if side == 1 else 's'} from the database" + (
+        f" ({parts})" if parts else ""
+    )
+
+
+def other_profiles(db: Path) -> list[str]:
+    """The home's profiles other than the one whose database is given: the home's own database ("the
+    home's own") and each `profiles/NAME/state.db`, as the token page lists them. The home is the
+    database's folder, or the folder above `profiles` for a profile's database. Names only, for
+    `--with-text`; the count is all the plain page says."""
+    try:
+        given = db.expanduser().resolve()
+    except (OSError, RuntimeError):
+        given = db.expanduser()
+    home = given.parent
+    if home.parent.name == "profiles":
+        home = home.parent.parent
+    found = [("the home's own", home / "state.db")]
+    with contextlib.suppress(OSError):
+        found += sorted(
+            (p.name, p / "state.db")
+            for p in (home / "profiles").iterdir()
+            if p.is_dir() and not p.name.startswith(".")
+        )
+    others = []
+    for name, path in found:
+        try:
+            if path.is_file() and path.resolve() != given:
+                others.append(name)
+        except (OSError, RuntimeError):
+            continue
+    return others
+
+
+def _print_section(args: argparse.Namespace, folder: Path, until: date, agent: str) -> int:
+    """A blank line, then the receipt's cost section and the day lines (nothing when there is none)."""
+    from . import receipt
+
+    ledger, prices = receipt.cost_ledger, receipt.session_cost
+    failed = (receipt.ReceiptError, ledger.CostLedgerError, prices.SessionCostError)
+    try:
+        lines = section(
+            folder,
+            until=until,
+            days=args.days,
+            prices=Path(args.prices) if args.prices else None,
+            agent=agent,
+            with_text=args.with_text,
+        )
+    except failed as error:
+        print(f"satis_counter.cost: {str(error).replace(str(folder), folder.name)}", file=sys.stderr)
+        return 2
+    if lines:
+        print()
+        print("\n".join(lines))
     return 0
 
 

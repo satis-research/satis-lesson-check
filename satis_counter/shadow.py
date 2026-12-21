@@ -1,10 +1,12 @@
 """A pre-check in shadow: run a job's pre-check at every tick, write down its verdict, stop no run.
 
-    python3.12 -m satis_counter.shadow wrap --job ID --check FILE --out FILE [--log FILE]
+    python3.12 -m satis_counter.shadow wrap --job ID --check FILE [--dir DIR] [--out FILE] [--log FILE]
     python3.12 -m satis_counter.shadow report --log FILE --audit FILE [--job ID] [--days N]
     python3.12 -m satis_counter.shadow starter --kind {command,files,hours} --out FILE [options]
 
-`wrap` writes a small wrapper (`satis_shadow_<name>.py`, standard library only). Set as the job's
+`wrap` writes a small wrapper (`satis_shadow_<name>.py`, standard library only; by default
+`<dir>/shadow/satis_shadow_<first 8 of the id>.py`, in the counter's folder, `~/agent-counter`, with its
+log beside it). Set as the job's
 script, it runs the person's pre-check at every tick, appends one line to the shadow log (`ts`, `job`,
 `would_wake`, `reason`, `ms`: never the pre-check's output, a name or a path) and always wakes the
 model: it stops no run. `report` sets those verdicts against what the runs did, from the harness's
@@ -39,13 +41,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import starter
+from . import cost, starter
 from . import where_read as rd
 
 PROG = "satis_counter.shadow"
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 OUT_NAME = re.compile(re.escape(rd.SHADOW_PREFIX) + r"[A-Za-z0-9._-]+\.py")
 DEFAULT_LOG = "satis_shadow.jsonl"
+#: The counter's folder, where the wrapper goes by default (in its `shadow` folder).
+DEFAULT_DIR = "~/agent-counter"
 REASONS = ("ok", "error", "timeout", "no_verdict")
 #: A run pairs with a tick when it starts within this many seconds of it (and before the next tick).
 PAIR = 1800
@@ -186,7 +190,15 @@ def wrap(args: argparse.Namespace) -> int:
     check = Path(args.check).expanduser().resolve()
     if not check.is_file():
         raise ShadowError("--check is not a file")
-    out = Path(args.out).expanduser().resolve()
+    if args.out is None:
+        # The default: the counter's folder, which stays when the add-on's folder is removed.
+        try:
+            folder = cost.own_folder(cost.own_folder(Path(args.dir).expanduser()) / "shadow")
+        except OSError as error:
+            raise ShadowError(f"the shadow folder could not be made ({type(error).__name__})") from None
+        out = folder.resolve() / f"{rd.SHADOW_PREFIX}{args.job[:8]}.py"
+    else:
+        out = Path(args.out).expanduser().resolve()
     if not out.parent.is_dir():
         raise ShadowError("the folder of --out does not exist")
     if not OUT_NAME.fullmatch(out.name):
@@ -451,10 +463,17 @@ def parser() -> argparse.ArgumentParser:
     w.add_argument("--job", required=True, metavar="ID", help="the job's id")
     w.add_argument("--check", required=True, metavar="FILE", help="your pre-check (a script)")
     w.add_argument(
+        "--dir",
+        default=DEFAULT_DIR,
+        metavar="DIR",
+        help=f"the counter's folder (default: {DEFAULT_DIR}); the wrapper goes in its shadow folder, "
+        "made readable by you only",
+    )
+    w.add_argument(
         "--out",
-        required=True,
         metavar="FILE",
-        help=f"the wrapper to write, named {rd.SHADOW_PREFIX}<name>.py",
+        help=f"the wrapper to write, named {rd.SHADOW_PREFIX}<name>.py (default: "
+        f"DIR/shadow/{rd.SHADOW_PREFIX}<the first 8 characters of --job>.py)",
     )
     w.add_argument("--log", metavar="FILE", help=f"the shadow log (default: {DEFAULT_LOG} beside --out)")
     r = sub.add_parser("report", help="set the shadow log against what the runs did")

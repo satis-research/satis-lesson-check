@@ -155,7 +155,9 @@ class Counter:
         n = got.get("said_no", 0)
         self.log(
             f"lessons file: {got['added']} lessons added, {got['said_again']} repeats added, "
-            f"{got['skipped']} left out; it holds {got['lessons']} ({got['kept']} kept, "
+            f"{got['skipped']} left out"
+            + (f", {got['merged']} proposed again with the same text" if got.get("merged", 0) > 0 else "")
+            + f"; it holds {got['lessons']} ({got['kept']} kept, "
             f"{got.get('proposed', 0)} proposed and given to no agent until reviewed)"
             + (
                 f"; {n} correction{'' if n == 1 else 's'} restated a lesson you had dropped and "
@@ -184,12 +186,13 @@ class Counter:
         except Exception:
             return []
 
-    def proposed_lines(self, most: int = 10) -> list[str]:
-        """For a person at a terminal, after a run: what the counter proposes as lessons, in the
-        review's words, with how often the person said each, and how to keep or drop them. Printed
-        only; never written to the log, but for one line saying the sentence about the sheet was
-        given (no text; at most once in 7 days, read back from the log). `[]` without
-        `--lessons-file` or with nothing waiting."""
+    def proposed_lines(self, most: int = 10, terminal: bool = True) -> list[str]:
+        """After a run: what the counter proposes as lessons, in the review's words, with how often
+        the person said each, and how to keep or drop them. Printed only; never written to the log,
+        but for one line saying the sentence about the sheet was given (no text; at most once in 7
+        days, read back from the log). Off a terminal (`terminal` false: cron, a pipe, an agent's
+        shell) only the count sentence and the keep-or-drop line: no lesson text, no sheet sentence.
+        `[]` without `--lessons-file` or with nothing waiting."""
         if not self.lessons_file:
             return []
         try:
@@ -206,10 +209,13 @@ class Counter:
             f"From your chats the counter proposes {len(rows)} lesson{'' if len(rows) == 1 else 's'} "
             "(a model's reading; no agent is given one until you keep it):",
         ]
+        if not terminal:
+            return [*lines, _keep_or_drop(self)]
         for lesson in rows[:most]:
             n = review.times_said(lesson)
             lines.append(
-                f"  you told your agent {n} time{'' if n == 1 else 's'}: {review.printable(lesson['text'])}"
+                f"  {review.proposed_words(lesson)}you told your agent {n} time{'' if n == 1 else 's'}: "
+                f"{review.printable(lesson['text'])}"
             )
         if len(rows) > most:
             lines.append(f"  (and {len(rows) - most} more)")
@@ -222,11 +228,7 @@ class Counter:
             if log_path is not None:
                 with contextlib.suppress(OSError):
                     self.log(NUDGED)
-        lines.append(
-            f"Keep or drop each: {review.command()} review {shlex.quote(str(self.lessons_file))} "
-            f"--dir {shlex.quote(str(self.c))}"
-            + ("" if self.group == "agent" else f" --group {shlex.quote(str(self.group))}")
-        )
+        lines.append(_keep_or_drop(self))
         return lines
 
     # -- (2) sessions and import -------------------------------------------------------------
@@ -618,11 +620,19 @@ class Counter:
             self.log(f"no agent database at {self.db}: give its path with --state-db (nothing was read)")
             return 0, None
         except Exception as ex:
+            lacks = lacks_line(ex)
+            if lacks:
+                self.log(lacks)
+                return 2, lacks
             self.log(f"import failed ({schema_part(ex)} while listing sessions)")
             return 0, None
         try:
             gone = self.import_all()
         except session_import.SessionImportError as ex:
+            lacks = lacks_line(ex)
+            if lacks:
+                self.log(lacks)
+                return 2, lacks
             # these messages name a file and what is wrong with it, never anything a session holds
             said = " ".join(str(ex).replace(str(Path.home()), "~").split())[:300]
             self.log(f"import failed ({said}); tried again on the next run")
@@ -775,6 +785,36 @@ def schema_part(ex: Exception) -> str:
     return type(ex).__name__
 
 
+#: `session_import`'s refusals of a database without a table or column it reads (after the path).
+LACKS_COLUMN = re.compile(r": table `([A-Za-z0-9_]+)` lacks column `([A-Za-z0-9_]+)`\Z")
+LACKS_TABLE = re.compile(r": no table `([A-Za-z0-9_]+)`\Z")
+#: The line for a database without a table or column the counter reads (an update of the agent that
+#: changed its schema): exit 2, in the log and printed. No path. The agent's version is not named: no
+#: file of a Hermes home that this could read without running another program is known to hold it.
+LACKS = (
+    "the agent's database has no {what}: the counter cannot read it; the add-on is tested on the Hermes "
+    "versions named in counter.md."
+)
+
+
+def lacks_line(ex: Exception) -> str | None:
+    """The line for a database that lacks a table or a column the counter reads, from the sqlite error
+    `SCHEMA_PART` matches or from `session_import`'s message; None for any other error."""
+    said = str(ex)
+    if isinstance(ex, sqlite3.Error) and SCHEMA_PART.fullmatch(said):
+        kind, name = said.removeprefix("no such ").split(": ", 1)
+        if kind == "column":
+            # "t.c" names the column by its table's alias in the query, not by the table: the column only
+            return LACKS.format(what=f"column `{name.rsplit('.', 1)[-1]}`")
+        return LACKS.format(what=f"table `{name.rsplit('.', 1)[-1]}`")
+    if isinstance(ex, session_import.SessionImportError):
+        if m := LACKS_COLUMN.search(said):
+            return LACKS.format(what=f"column `{m[2]}` in table `{m[1]}`")
+        if m := LACKS_TABLE.search(said):
+            return LACKS.format(what=f"table `{m[1]}`")
+    return None
+
+
 def stamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -855,11 +895,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             counter.c.mkdir(mode=0o700, parents=True, exist_ok=True)
             print(counter.count_only())
-        except session_import.SessionImportError as ex:
-            print("satis_counter: " + " ".join(str(ex).replace(str(Path.home()), "~").split())[:300])
-            return 2
         except Exception as ex:
-            print(f"satis_counter: not counted ({type(ex).__name__})")
+            lacks = lacks_line(ex)
+            if lacks:
+                print(lacks)
+            elif isinstance(ex, session_import.SessionImportError):
+                print("satis_counter: " + " ".join(str(ex).replace(str(Path.home()), "~").split())[:300])
+            else:
+                print(f"satis_counter: not counted ({type(ex).__name__})")
             return 2
         return 0
     logged = 0
@@ -877,24 +920,36 @@ def main(argv: list[str] | None = None) -> int:
     with contextlib.suppress(Exception), open(counter.log_path, encoding="utf-8", errors="replace") as f:
         f.seek(logged)
         said = f.read().rstrip()
-    if _on_terminal():
-        # A person ran it by hand: say what this run wrote to the log, then what it proposes, then
-        # the run's last line. A first run must not end without a word.
-        with contextlib.suppress(Exception):
-            shown = [line for line in said.splitlines() if not (last and line.endswith(last))]
-            if shown or not last:
-                print("\n".join(shown) or f"satis_counter: nothing written to {counter.log_path} by this run")
-            for line in counter.proposed_lines():
-                print(line)
-    elif last is None and said:
+    # Every run, by hand or not (a pipe, an agent's shell, cron): what this run wrote to the log,
+    # then what it proposes, then the run's last line. Off a terminal the proposal is its count and
+    # the keep-or-drop command only (no lesson text), and the last line stands alone at the end.
+    terminal = _on_terminal()
+    if not terminal and last is None and said:
         last = re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d ", "", said.splitlines()[-1].strip())
+    with contextlib.suppress(Exception):
+        shown = [line for line in said.splitlines() if not (last and line.endswith(last))]
+        if shown or (terminal and not last):
+            # A first run by hand must not end without a word.
+            print("\n".join(shown) or f"satis_counter: nothing written to {counter.log_path} by this run")
+        for line in counter.proposed_lines(terminal=terminal):
+            print(line)
     if last:
-        # Always, by hand or not (a pipe, an agent's shell, cron): the run's last line.
         print(last)
     return rc
 
 
 NUDGED = "lessons: the sheet was suggested"
+
+
+def _keep_or_drop(counter) -> str:
+    """The line that ends `Counter.proposed_lines`: the command that keeps or drops each lesson."""
+    from satis_lessons import review
+
+    return (
+        f"Keep or drop each: {review.command()} review {shlex.quote(str(counter.lessons_file))} "
+        f"--dir {shlex.quote(str(counter.c))}"
+        + ("" if counter.group == "agent" else f" --group {shlex.quote(str(counter.group))}")
+    )
 
 
 def _last_nudged(log_path: Path | None) -> date | None:

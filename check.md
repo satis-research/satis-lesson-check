@@ -180,15 +180,16 @@ left (before 0.1.8 the 12 most recently said won, whatever their kind). A file w
 are all about replies never makes it run under the default gate. `dry_run.py` (front page, step 2)
 tells you which of these you have before anything is spent.
 
-What `dry_run.py` exits with, so a script can tell the results apart:
+What `dry_run.py` exits with (`--help` says the same). The result is in its last line, not in the
+exit code:
 
-- **0:** a call of the tool you named would be checked; with `--gate-report`, the report was printed.
-- **1:** a call of that tool would run unchecked: no lesson file, a file it cannot read or whose
-  format is not `satis-lessons/1`, no kept lesson, or `gate_skip` (no carried lesson names the tool).
-  The counts above it are still right: this is the result, not a fault. Also 1, with one line, on a
-  Python older than 3.10.
-- **2:** with `--gate-report`, the lesson file or the labelled file cannot be read, or the lesson file
-  is not a `satis-lessons/1` file; or an option it does not take or a value it refuses (its usage line says which).
+- **0:** the report was printed, whatever its result: a call of the tool you named would be checked
+  (`CHECKED`), would run unchecked because no carried lesson names the tool (`gate_skip`), or the file
+  was read and holds no kept lesson (`no_lessons`); with `--gate-report`, the report was printed.
+- **1:** with one line, on a Python older than 3.10.
+- **2:** the lesson file is missing, cannot be read as text or is not a `satis-lessons/1` file (with
+  `--gate-report`, the labelled file too); or an option it does not take or a value it refuses (its
+  usage line says which).
 
 At most 3 checks a turn and 40 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
 2,500 input tokens at the default history, so the daily limit is about 100,000 input tokens at

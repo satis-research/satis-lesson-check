@@ -1,5 +1,5 @@
 name: satis_lesson_check
-version: "0.1.13"
+version: "0.1.15"
 requires_hermes: ">=0.21.6"
 description: >-
   Before a tool call runs, a second look at the planned step with the person's standing lessons

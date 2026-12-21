@@ -8,16 +8,16 @@ Counts and dates only.
 Words on this page. The agent: the AI agent this add-on is installed on, named `sample-agent` here.
 The person: whoever chats with it. A stretch: one run of chats with no pause over 4 hours.
 A correction: a place where the person told the agent it had done or said something wrong.
-A lesson: one sentence the nightly review keeps from a correction, in a file on the owner's
-machine. Came back: a later correction of a mistake a kept lesson already covers, at any
-time after that lesson was written. All of these are a model's reading of the chats, once
-a night; nobody checked them by hand.
+A lesson: one sentence the nightly review holds from a correction, in a file on the owner's
+machine. Came back: a later correction of a mistake a lesson the nightly review holds already
+covers, at any time after that lesson was written. All of these are a model's reading of the
+chats, once a night; nobody checked them by hand.
 
 Corrections
   stretches of work in these days: 7; reviewed so far: 7
   times the person corrected the agent: 6 (0.9 a stretch)   (the 7 days before: 11 in 7 stretches, 1.6 a stretch)
   of them, a mistake already corrected before: 1 of 6 (17%)   (before: 5 of 11 (45%))
-  new lessons written from these days: 5; lessons kept in all, since the start: 18
+  new lessons written from these days: 5; lessons the nightly review holds in all, since the start: 18
   A period here has fewer than 30 corrections (6): the change between the two periods is a count, not a trend.
   lessons that came back in these days (its number in the lessons file: how often):
     lesson 4: 1 time
@@ -33,8 +33,8 @@ stretches they reviewed: the first night reads the stored history in one go, and
 with nothing to review, or already reviewed, costs no call)
   nightly review: 7 model calls (0 failed), 129,500 input tokens, 4,270 output tokens
   check: 37 asks, 240,520 prompt characters (about 133,622 tokens at 1.8 characters a token)
-  placed lessons: not known (give --lessons-file FILE)
-  all the add-on used, counted: about 267,392 tokens; not known: the placed lessons; that is 11.0% of the agent's 2,422,000 tokens on the token page
+  placed lessons: none counted (give --lessons-file FILE; place is off unless you switched it on)
+  all the add-on used, counted: about 267,392 tokens; none counted (no file given): the placed lessons; that is 11.0% of the agent's 2,422,000 tokens on the token page
 
 What the agent itself cost: not counted yet; run `python3.12 -m satis_counter.cost --dir ~/agent-counter --state-db ~/.hermes/state.db` (your own folder if it differs).
 

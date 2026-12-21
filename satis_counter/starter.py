@@ -252,7 +252,7 @@ WRITTEN = (
     'Next 1, try it by hand: run FILE twice. The last line it prints is {{"wakeAgent": true}} or\n'
     '  {{"wakeAgent": false}}{first}'
     "Next 2, run it in shadow beside the job for a while (it stops no run):\n"
-    "  python3.12 -m satis_counter.shadow wrap --job JOB --check FILE --out satis_shadow_JOB.py\n"
+    "  python3.12 -m satis_counter.shadow wrap --job JOB --check FILE\n"
     "FILE is the file you gave to --out; JOB is the job's full id (ask your agent for it).\n"
 )
 

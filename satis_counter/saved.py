@@ -14,8 +14,11 @@ readable by you only): the job's name as the cost record has it, `what`, `from` 
 unless `--day`). When the job is one of the token page's cuts now, `from` is "satis" unless you say
 `--from elsewhere`, and the line carries the page's forecast: `{"tokens_a_day": N, "kind": ...,
 "window_days": 3, "basis": "a_day"}` (for a cut the page words per run, `basis` "a_run" and
-`tokens_a_run`; for a trade, `basis` "trade" and `tokens_a_day` null). Any other job is "elsewhere"
-unless you say `--from satis`, with no forecast. It prints the job by its short id, never its name,
+`tokens_a_run`; for a trade, `basis` "trade" and `tokens_a_day` null), and beside the token figure
+the same cost-weighted (`weighted_a_day`, `weighted_a_run` or `takes_weighted_a_day`) and the cut's
+`share_of_cost` (a line written before has neither: both are optional). Any other job is "elsewhere"
+unless you say `--from satis`, with no forecast, and `note` says which pages it read. It prints the
+job by its short id, never its name,
 and the command to run in a week. A Hermes home only.
 
 It reads only: `<dir>/cost/runs.jsonl` and `<dir>/cost/coverage.json` (written by
@@ -23,49 +26,72 @@ It reads only: `<dir>/cost/runs.jsonl` and `<dir>/cost/coverage.json` (written b
 for the add-on's own use, the nightly review's `<dir>/usage.jsonl`, the check's log (`--check-log`)
 and your lesson file (`--lessons-file`). It calls no model and uses no
 network. It writes nothing unless `--write` is given: then `<dir>/saved/days.jsonl`, one line per job
-and day after a change (readable by you only), rewritten whole each time.
+and day after a change, each with the job's name (your own, so the file is readable by you only),
+rewritten whole each time.
 
 Or write the line yourself. The changes file is yours, one JSON object a line: `{"day":
 "2026-12-05", "job": "<the job's name as the cost record has it>", "what": "gate" | "model" |
 "schedule" | "prompt" | "stopped" | "other", "from": "satis" | "elsewhere", "note": "<optional>",
 "forecast": <optional, as `note` writes it>}`. `from` says whether a Satis page proposed the change.
-In a line you write it has no default, so nothing is credited to Satis unless you say so. A faulty
-line stops the command with its line number and the field, never the line's content.
+In a line you write it has no default, so nothing is credited to Satis unless you say so. With
+`--home`, `job` may also be the job's short id as the token page prints it (8 or more characters of
+the id): it is read as that job's name; an id that starts the ids of several jobs is refused with
+their count. A faulty line stops the command with its line number and the field, never the line's
+content.
 
 With `--home`, the page first brings the cost record up to date from the profile that ran the
 changed jobs, as `note` does. The forecast beside the measured: for a job whose first change carries
 a forecast in tokens a day, one line sets it beside the median of what the after days saved and how
-many of them were below every before day (with fewer than 3 after days: too few to compare). Two
-numbers side by side; nothing here says whether the forecast was right.
+many of them were below every before day (with fewer than 3 after days: too few to compare); in
+cost-weighted tokens when the forecast carries them, else in tokens, and it says which. For a
+forecast a run (a job that did not run every day), the line sets it beside what the after days saved
+in all and their runs, by the same rules. Two numbers side by side; nothing here says whether the
+forecast was right.
 
-What a line means. Only a job's scheduled runs are counted. A day's tokens are the four token counts
-of the job's runs that day (input, cache write, cache read, output); `uncached` leaves out the cache
-reads. Fires are the distinct runs that day (a line written before lines carried a run's mark counts
-as one). A day the record covers with no run is 0 fires and 0 tokens, from the job's first day in the
-record on. The before days are the up to `--before-days` covered days before the job's first change
-that are not before its first day in the record (a job made halfway through the record did not run
-0 times before it existed); with fewer than 3 the job is listed as "too few days before" and is in
-no sum. The day of a change is in neither window. Every later covered day up to `--until`
-that is not the day of another change of the job is an after day, under all the job's changes made
-by then (without `--until` the page stops the day before the record's last day, which the nightly
-count leaves a part of a day): a second change does not split the saving, the days after it go
-to both together. Saved on
-a day is the median of the before days less that day; it can be negative. A day below every before
-day is counted apart: a day inside the before days' spread looks like an ordinary day. A day is
-credited to "satis" only when every change in force came from a Satis page, to "both" when some did.
+What a line means. A job's scheduled runs and their side calls (auxiliary lines with the run's mark,
+counted on the run's day) are counted. A day's tokens are the four token counts of the job's runs
+that day and of their side calls (input, cache write, cache read, output); cost-weighted, each weighed by
+its list-price ratio to fresh input (`weights.WEIGHTS`); `uncached` (in `--json` and `--write` only)
+leaves out the cache reads. Fires are the distinct runs that day (a line written before lines
+carried a run's mark counts as one). A day the record covers with no run is 0 fires and 0 tokens,
+from the job's first day in the record on. The before days are the up to `--before-days` covered
+days before the job's first change that are not before its first day in the record (a job made
+halfway through the record did not run 0 times before it existed); with fewer than 3 the job is
+listed as "too few days before" and is in no sum. The day of a change is in neither window. Every
+later covered day up to `--until` that is not the day of another change of the job is an after day,
+under all the job's changes made by then (without `--until` the page stops the day before the
+record's last day, which the nightly count leaves a part of a day): a second change does not split
+the saving, the days after it go to both together. Saved on a day is the median of the before days
+less that day; it can be negative. A day below every before day is counted apart: a day inside the
+before days' spread looks like an ordinary day. A job that did not run on every before day is measured
+against the before days' mean instead (their median would be 0, or one run's size), its forecast line
+sets the forecast beside the after days' mean saving, and its days below every before day are not
+counted, and every line that gives it gives also how many runs the after days held beside how many
+the before days' rate gives, with one more line when they differ by a whole run or more (the mean moves
+with that count on a short window). A day the cost record has no log for (`coverage.json` "gaps":
+the agent's log had rotated past it before `cost` ran again, with the part day after it) is in
+neither window. A day is credited to
+"satis" only when every change in force came from a Satis page, to "both" when some did. A job with
+no run under its name on any of 3 or more after days, while a job name first seen in the record on or
+after its first change is there, is not counted (it may have been renamed; jobs are matched by name;
+not for a job noted `stopped`). A job noted `stopped` beside the forecast of a pre-check or a smaller
+model gets one line: the forecast was for that cut, and stopping removes every run.
 
 The add-on's own use, on the days credited to "satis", has three parts. The nightly review: its
 tokens, read as the weekly receipt reads them. The check: its asks before a tool call and its prompt
 characters from its log, over `CHARS_PER_TOKEN`. The placed lessons: when the start log
 (`starts.jsonl` beside `--check-log`) can be read, about the characters placed in each session over
 `CHARS_PER_TOKEN`, times that session's model calls on those days (the cost record's lines of the
-session whose class does not start with "auxiliary"), as the token page counts it; a session given no
+session whose class does not start with "auxiliary"), at 1.8 characters a token (the receipt's rate; the
+token page uses 4, so this counts the add-on's use higher, never lower); a session given no
 lessons (held out, a skipped platform) counts nothing. Without a start log: at most the characters of
 the block(s) the add-on builds from the lesson file as it is today, over `CHARS_PER_TOKEN`, times the
 agent's model calls on those days; an upper bound, since after a session's first call the block is
 mostly read from the cache, and the file may have held fewer lessons on those days. A part whose file
-is not given or cannot be read is "not known". The net line is the saving credited to "satis" less
-the parts that are known; when a part is not known it says so and names it. Not counted: the
+is not given, or is not there, reads "none counted" and names its default (the check and place are off
+unless switched on); a part whose file cannot be read, or that has no cost record, is "not known". The
+net line is the saving credited to "satis" less the parts that are known, and names the parts of each
+kind it leaves out. Not counted: the
 check's answers, which its log does not record.
 
 Limits. This is a before/after count on one agent, not an experiment: nothing was held back to
@@ -91,8 +117,10 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
 import argparse
 import collections
 import contextlib
+import copy
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -104,6 +132,7 @@ from typing import Any
 
 from . import cost, receipt
 from .cost import CostError, _usage
+from .weights import WEIGHTS, weighted
 
 WHATS = ("gate", "model", "schedule", "prompt", "stopped", "other")
 FROMS = ("satis", "elsewhere")
@@ -144,7 +173,15 @@ def _span(first: date, last: date) -> list[date]:
 
 
 def _number_or_none(value: Any) -> bool:
-    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
+    """A forecast figure: null or a finite number (NaN, Infinity, ints past a float are refused; walk 11)."""
+    if value is None:
+        return True
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:  # an int too large for a float
+        return False
 
 
 def _forecast_a_day(change: dict[str, Any]) -> float | None:
@@ -153,8 +190,32 @@ def _forecast_a_day(change: dict[str, Any]) -> float | None:
     return forecast.get("tokens_a_day") if isinstance(forecast, dict) else None
 
 
-def read_changes(path: Path) -> list[dict[str, Any]]:
-    """The changes, in the file's order. Raises `CostError` naming a faulty line and field, never its text."""
+def _forecast_weighted_a_day(change: dict[str, Any]) -> float | None:
+    """The weighted tokens a day the token page forecast, when the change carries that number (a line
+    written before build 51 does not: then None, and the page compares tokens)."""
+    forecast = change.get("forecast")
+    return forecast.get("weighted_a_day") if isinstance(forecast, dict) else None
+
+
+def _forecast_a_run(change: dict[str, Any]) -> tuple[float | None, float | None]:
+    """The tokens and the weighted tokens a run the token page forecast for a change to a job that did
+    not run every day (`basis` "a_run"); (None, None) for any other forecast or none."""
+    forecast = change.get("forecast")
+    if not isinstance(forecast, dict) or forecast.get("basis") != "a_run":
+        return None, None
+    return forecast.get("tokens_a_run"), forecast.get("weighted_a_run")
+
+
+#: A `job` in a line you write that may be a job's short id (8 or more hex digits): with --home, looked up.
+SHORT_ID = re.compile(r"[0-9a-f]{8,}")
+
+
+def read_changes(path: Path, home: Path | None = None) -> list[dict[str, Any]]:
+    """The changes, in the file's order. Raises `CostError` naming a faulty line and field, never its text.
+
+    With `home`, a `job` of 8 or more hex digits that starts the id of a job of the home (found as
+    `note` finds it) is that job: its name by the cost record's rule, read from its profile's database.
+    Several such jobs: refused, with their count. None: the `job` is a name, as without `home`."""
     if not path.is_file():
         raise CostError("no changes recorded yet: record one with `saved note` (or give --changes FILE)")
     try:
@@ -184,9 +245,16 @@ def read_changes(path: Path) -> list[dict[str, Any]]:
             raise CostError(f"{where}: `note` must be text when given")
         forecast = row.get("forecast")
         if forecast is not None and (
-            not isinstance(forecast, dict) or not _number_or_none(forecast.get("tokens_a_day"))
+            not isinstance(forecast, dict)
+            or not _number_or_none(forecast.get("tokens_a_day"))
+            or not _number_or_none(forecast.get("weighted_a_day"))
+            or not _number_or_none(forecast.get("tokens_a_run"))
+            or not _number_or_none(forecast.get("weighted_a_run"))
         ):
-            raise CostError(f"{where}: `forecast` must be an object whose `tokens_a_day` is a number or null")
+            raise CostError(
+                f"{where}: `forecast` must be an object whose `tokens_a_day`, `weighted_a_day`,"
+                " `tokens_a_run` and `weighted_a_run` are each a finite number or null"
+            )
         changes.append(
             {"day": _date(row["day"]), "job": row["job"].strip(), "what": row["what"], "from": row["from"]}
             | {"note": row.get("note"), "line": number, "forecast": forecast}
@@ -194,6 +262,23 @@ def read_changes(path: Path) -> list[dict[str, Any]]:
         )
     if not changes:
         raise CostError("the changes file holds no change")
+    if home is not None:
+        built = None
+        for change in changes:
+            if not SHORT_ID.fullmatch(change["job"]):
+                continue
+            if built is None:
+                built = _page(home)
+            try:
+                p, job_id, _page_built, _w = _find_job(home, change["job"], built=built)
+            except NoteError as error:
+                if str(error) in (NO_SUCH_ID, NO_JOBS):
+                    continue  # no job of the home has such an id: a name, as without --home
+                raise CostError(f"the changes file, line {change['line']}: {error}") from None
+            try:
+                change["job"] = _db_job_name(p, job_id)[0]
+            except NoteError as error:
+                raise CostError(f"the changes file, line {change['line']}: {error}") from None
     return changes
 
 
@@ -211,9 +296,49 @@ def _coverage(folder: Path) -> tuple[date, date]:
     return first, last
 
 
-def _by_job(folder: Path, jobs: set[str]) -> tuple[dict[str, dict[date, dict[str, int]]], set[str]]:
-    """Job -> day -> tokens, uncached and fires, from the scheduled lines of the runs file; and the
-    names of every job the runs file holds a scheduled line of."""
+def _gaps(folder: Path) -> set[date]:
+    """Build 54 (review H2): the days `cost` found no log for when it brought the record up to date
+    (`coverage.json` "gaps", each [from, to]; the first day after a gap, which the log holds only a
+    part of, is in it). They are in no window: a day with no log is not a day with no run."""
+    try:
+        noted = json.loads((folder / "cost" / "coverage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    out: set[date] = set()
+    for pair in noted.get("gaps") or [] if isinstance(noted, dict) else []:
+        if isinstance(pair, list) and len(pair) == 2:
+            lo, hi = (_date(v) for v in pair)
+            if lo and hi and lo <= hi:
+                out.update(_span(lo, hi))
+    return out
+
+
+AUXILIARY = "auxiliary: "
+
+
+def _add(days: dict[date, list[Any]], day: date, row: dict[str, Any], *, fire: bool = True) -> None:
+    """Add a line's four token counts to the day's tokens, uncached and weighted; with `fire`, its run."""
+    usage = row["usage"] if isinstance(row.get("usage"), dict) else {}
+    count = {key: int(receipt._number(usage.get(key)) or 0) for key in COUNTS}
+    line = days.setdefault(day, [0, 0, set(), 0, 0.0])
+    line[0] += sum(count.values())
+    line[1] += sum(count.values()) - count["cache_read"]
+    line[4] = round(line[4] + weighted(count), 1)
+    if not fire:
+        return
+    if isinstance(row.get("session"), str):
+        line[2].add(row["session"])
+    else:
+        line[3] += 1  # a line without a run's mark is one fire
+
+
+def _by_job(
+    folder: Path, jobs: set[str]
+) -> tuple[dict[str, dict[date, dict[str, int]]], dict[str, date | None]]:
+    """Job -> day -> tokens, uncached, weighted (by `weights`) and fires, from the scheduled lines of
+    the runs file and their side calls (build 55: auxiliary lines carrying a run's mark, counted on
+    the run's day, adding no fire); and every job the runs file holds a scheduled line of, with its
+    first day there (None when no line of it has a day)."""
     path = folder / "cost" / "runs.jsonl"
     if not path.is_file():
         raise CostError(
@@ -224,26 +349,44 @@ def _by_job(folder: Path, jobs: set[str]) -> tuple[dict[str, dict[date, dict[str
     except (OSError, UnicodeDecodeError):
         raise CostError("cost/runs.jsonl cannot be read") from None
     sums: dict[str, dict[date, list[Any]]] = {job: {} for job in jobs}
-    held: set[str] = set()
+    held: dict[str, date | None] = {}
+    runs: dict[str, tuple[date, str]] = {}  # a run's mark -> its earliest day and its job
     for row in rows:
         job, day = row.get("job"), _date(row.get("day"))
         if row.get("class") == "scheduled" and isinstance(job, str) and job.strip():
-            held.add(job.strip())
+            seen = held.get(job.strip())
+            held[job.strip()] = day if seen is None or (day is not None and day < seen) else seen
         if row.get("class") != "scheduled" or not isinstance(job, str) or job.strip() not in jobs or not day:
             continue
-        usage = row["usage"] if isinstance(row.get("usage"), dict) else {}
-        count = {key: int(receipt._number(usage.get(key)) or 0) for key in COUNTS}
-        line = sums[job.strip()].setdefault(day, [0, 0, set(), 0])
-        line[0] += sum(count.values())
-        line[1] += sum(count.values()) - count["cache_read"]
-        if isinstance(row.get("session"), str):
-            line[2].add(row["session"])
-        else:
-            line[3] += 1  # a line without a run's mark is one fire
+        _add(sums[job.strip()], day, row)
+        mark = row.get("session")
+        if isinstance(mark, str) and (mark not in runs or day < runs[mark][0]):
+            runs[mark] = (day, job.strip())
+    # The side calls of a run (the agent's background review, title, summary of that session): a run
+    # a gate removes takes them with it, and the token page's forecast counts them (`where._cuts`).
+    # None is the add-on's own use, which `_own_use` reads from the add-on's own logs.
+    for row in rows:
+        kind, mark = row.get("class"), row.get("session")
+        if isinstance(kind, str) and kind.startswith(AUXILIARY) and isinstance(mark, str) and mark in runs:
+            day, job = runs[mark]
+            _add(sums[job], day, row, fire=False)
     return {
-        job: {day: {"tokens": t, "uncached": u, "fires": len(m) + n} for day, (t, u, m, n) in days.items()}
+        job: {
+            day: {"tokens": t, "uncached": u, "weighted": wt, "fires": len(m) + n}
+            for day, (t, u, m, n, wt) in days.items()
+        }
         for job, days in sums.items()
     }, held
+
+
+def _r(value: float) -> float:
+    """One decimal, and a whole number as an int (the numbers of a job measured against a mean)."""
+    value = round(value, 1)
+    return int(value) if value == int(value) else value
+
+
+def _mean(values: Any) -> float:
+    return _r(statistics.fmean(values))
 
 
 def _spread(values: list[int]) -> dict[str, float]:
@@ -251,7 +394,11 @@ def _spread(values: list[int]) -> dict[str, float]:
 
 
 def _before_span(
-    days: dict[date, Any], covered: tuple[date, date], first: date, before_days: int
+    days: dict[date, Any],
+    covered: tuple[date, date],
+    first: date,
+    before_days: int,
+    gaps: set[date] = frozenset(),  # type: ignore[assignment]
 ) -> list[date]:
     """A job's before days for a change on `first`: from the latest of the record's first day,
     `before_days` days back and the job's first day in the record, to the day before the change (not
@@ -260,7 +407,7 @@ def _before_span(
     # A job's before days start at its first day in the record: the days before it first ran are not
     # days it ran 0 times (it did not exist yet), so they would read as a saving the wrong way.
     start = max(lo, first - timedelta(days=before_days), min(days, default=lo))
-    return _span(start, min(hi, first - timedelta(days=1)))
+    return [d for d in _span(start, min(hi, first - timedelta(days=1))) if d not in gaps]
 
 
 def _job(
@@ -269,12 +416,14 @@ def _job(
     covered: tuple[date, date],
     until: date,
     before_days: int,
+    gaps: set[date] = frozenset(),  # type: ignore[assignment]
 ) -> dict[str, Any]:
-    """One job's before days, change days and after days, with the saving of each after day."""
-    zero = {"tokens": 0, "uncached": 0, "fires": 0}
+    """One job's before days, change days and after days, with the saving of each after day (a day
+    the record has no log for is in neither window)."""
+    zero = {"tokens": 0, "uncached": 0, "weighted": 0.0, "fires": 0}
     first, (lo, hi) = changes[0]["day"], covered
     changed = {c["day"] for c in changes}
-    before = _before_span(days, covered, first, before_days)
+    before = _before_span(days, covered, first, before_days, gaps)
     known = len(before) >= MIN_BEFORE
     out: dict[str, Any] = {
         "changes": [
@@ -298,33 +447,91 @@ def _job(
             "fires": _spread([days.get(d, zero)["fires"] for d in before]),
         }
         out["before"]["uncached_median"] = statistics.median(days.get(d, zero)["uncached"] for d in before)
+        out["before"]["weighted_median"] = statistics.median(days.get(d, zero)["weighted"] for d in before)
+        # Build 54 (review H1): a job that did not run on every before day is measured against the
+        # before days' mean, not their median: with days of no run among them the median is 0 (or one
+        # run's size), and each after day's saving would be off in sign and size.
+        every_day = all(days.get(d, zero)["fires"] for d in before)
+        out["before"]["baseline"] = "median" if every_day else "mean"
+        if every_day:
+            base = {"tokens": out["before"]["tokens"]["median"]}
+            base |= {key: out["before"][f"{key}_median"] for key in ("uncached", "weighted")}
+        else:
+            base = {
+                key: _mean(days.get(d, zero)[key] for d in before)
+                for key in ("tokens", "uncached", "weighted")
+            }
+        out["before"]["base"] = base
     after = []
     for d in _span(first + timedelta(days=1), min(hi, until)):
-        if d in changed:
+        if d in changed or d in gaps:
             continue
         in_force = [(n, c) for n, c in enumerate(changes, start=1) if c["day"] < d]
         froms = {c["from"] for _n, c in in_force}
         line = {"day": d.isoformat(), "changes": [n for n, _c in in_force], **days.get(d, zero)}
         line["from"] = froms.pop() if len(froms) == 1 else "both"
         if known:
-            line["saved"] = out["before"]["tokens"]["median"] - line["tokens"]
-            line["saved_uncached"] = out["before"]["uncached_median"] - line["uncached"]
-            line["below_every_before_day"] = line["tokens"] < out["before"]["tokens"]["least"]
+            less = (lambda a, b: a - b) if every_day else (lambda a, b: _r(a - b))
+            line["saved"] = less(base["tokens"], line["tokens"])
+            line["saved_uncached"] = less(base["uncached"], line["uncached"])
+            line["saved_weighted"] = less(base["weighted"], line["weighted"])
+            # Against a mean (a job that did not run every day) the least before day is 0: not counted.
+            line["below_every_before_day"] = (
+                line["tokens"] < out["before"]["tokens"]["least"] if every_day else False
+            )
         after.append(line)
     out["after_days"] = after
-    out["after"] = {key: sum(line[key] for line in after) for key in ("tokens", "uncached", "fires")}
+    out["after"] = {
+        key: sum(line[key] for line in after) for key in ("tokens", "uncached", "weighted", "fires")
+    }
     out["after"]["days"] = len(after)
     if known:
-        out["after"] |= {key: sum(line[key] for line in after) for key in ("saved", "saved_uncached")}
+        out["after"] |= {
+            key: _r(sum(line[key] for line in after))
+            if out["before"]["baseline"] == "mean"
+            else sum(line[key] for line in after)
+            for key in ("saved", "saved_uncached", "saved_weighted")
+        }
         out["after"]["below_every_before_day"] = sum(line["below_every_before_day"] for line in after)
+        if out["before"]["baseline"] == "mean":
+            # Build 55 (A26): the runs the before days' rate gives over the after days. Against a mean,
+            # how many runs a short window happens to hold moves the figure; the page shows both counts.
+            rate = statistics.fmean(days.get(d, zero)["fires"] for d in before)
+            out["after"]["runs_expected"] = _r(rate * len(after))
+    # Build 55 (A23): what the first change was and what kind of cut the page forecast, so a stopped job
+    # set beside a pre-check's forecast can say the forecast was for another change.
+    first_forecast = changes[0].get("forecast")
+    out["first_what"] = changes[0]["what"]
+    out["forecast_kind"] = first_forecast.get("kind") if isinstance(first_forecast, dict) else None
     # The token page's forecast (on the first change, when it carries a number) beside what was measured.
     forecast = _forecast_a_day(changes[0])
     comparable = forecast is not None and known and len(after) >= MIN_AFTER
     out["forecast_tokens_a_day"] = forecast
     out["forecast_recorded"] = changes[0].get("forecast") is not None
+    out["first_from"] = changes[0]["from"]  # only a Satis page's change could carry a forecast
     out["days_after"] = len(after)
-    out["measured_median_a_day"] = statistics.median(line["saved"] for line in after) if comparable else None
-    out["days_below"] = out["after"]["below_every_before_day"] if comparable else None
+    # Against a mean the after days' saving is averaged too: a median of days with and without a run
+    # is again the size of one of them (build 54).
+    middle = statistics.median if out["before"].get("baseline") == "median" else _mean
+    out["measured_basis"] = out["before"].get("baseline")
+    out["measured_median_a_day"] = middle(line["saved"] for line in after) if comparable else None
+    # The same in weighted tokens, when the forecast carries its weighted figure (build 51 on).
+    weighed = _forecast_weighted_a_day(changes[0])
+    out["forecast_weighted_a_day"] = weighed
+    out["measured_weighted_median_a_day"] = (
+        middle(line["saved_weighted"] for line in after) if comparable and weighed is not None else None
+    )
+    out["days_below"] = (
+        out["after"]["below_every_before_day"] if comparable and out["measured_basis"] == "median" else None
+    )
+    # Build 53: a forecast the page made per run (a job that does not run every day) beside the after
+    # days' saving in all and their runs. New keys only; None when the forecast is not per run.
+    run_tokens, run_weighed = _forecast_a_run(changes[0])
+    out["forecast_tokens_a_run"], out["forecast_weighted_a_run"] = run_tokens, run_weighed
+    per_run = (run_tokens is not None or run_weighed is not None) and known and len(after) >= MIN_AFTER
+    out["measured_saved_after"] = out["after"]["saved"] if per_run else None
+    out["measured_weighted_saved_after"] = out["after"]["saved_weighted"] if per_run else None
+    out["runs_after"] = out["after"]["fires"] if per_run else None
     return out
 
 
@@ -333,14 +540,37 @@ def _window(day: str) -> tuple[float, float]:
     return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
-def _not_known(why: str) -> dict[str, Any]:
-    return {"known": False, "why": why, "tokens": None}
+NONE_COUNTED = ("not_given", "not_there")
+OFF = {
+    "review": "the nightly review has not run with this folder",
+    "check": "the check is off unless you switched it on",
+    "placed": "place is off unless you switched it on",
+}
+
+
+def _not_known(why: str, kind: str = "unreadable") -> dict[str, Any]:
+    """A part not counted. `kind` (`why_kind`): "not_given" (its option was not given), "not_there" (the
+    path given is not a file; for the review, no usage.jsonl in --dir) or "unreadable" (any other reason).
+    The first two read as "none counted" and name the default (off); "unreadable" stays "not known"."""
+    return {"known": False, "why": why, "tokens": None, "why_kind": kind}
+
+
+def none_counted(part: dict[str, Any]) -> bool:
+    """A part with no file to count from: none counted, not a missing fact."""
+    return not part["known"] and part.get("why_kind") in NONE_COUNTED
+
+
+def uncounted_words(key: str, part: dict[str, Any]) -> str:
+    """The words after "<part>: " for a part not counted."""
+    if none_counted(part):
+        return f"none counted ({part['why']}; {OFF[key]})"
+    return f"not known ({part['why']})"
 
 
 def _review_use(folder: Path, days: list[str]) -> dict[str, Any]:
     """The nightly review's tokens on these days, as the receipt reads them."""
     if not (folder / "usage.jsonl").is_file():
-        return _not_known("no usage.jsonl in --dir")
+        return _not_known("no usage.jsonl in --dir", "not_there")
     total = 0
     try:
         for day in days:
@@ -354,9 +584,9 @@ def _review_use(folder: Path, days: list[str]) -> dict[str, Any]:
 def _check_use(path: Path | None, days: list[str]) -> dict[str, Any]:
     """The check's asks and prompt characters on these days, from its log; tokens from characters."""
     if path is None:
-        return _not_known("give --check-log FILE")
+        return _not_known("give --check-log FILE", "not_given")
     if not path.is_file():
-        return _not_known("the check's log is not there")
+        return _not_known("the check's log is not there", "not_there")
     asks = chars = 0
     try:
         for day in days:
@@ -448,11 +678,13 @@ def _placed_use(
         if marks is not None:
             return _placed_per_session(folder, marks, days)
     if path is None:
-        return _not_known("give --lessons-file FILE")
+        return _not_known("give --lessons-file FILE", "not_given")
     try:
         from satis_lesson_check import core
     except ImportError:
         return _not_known("the `satis_lesson_check` folder is not beside `satis_counter`")
+    if not path.is_file():
+        return _not_known("the lesson file is not there", "not_there")
     try:
         blocks, _counts = core.place_blocks(path, sections=sections)
     except (core.PlaceFault, OSError, UnicodeDecodeError, ValueError):
@@ -512,8 +744,10 @@ def gather(
     check_log: Path | None = None,
     lessons_file: Path | None = None,
     place_sections: int = 1,
+    home: Path | None = None,
 ) -> dict[str, Any]:
-    """Everything the page says, as numbers and days. Raises `CostError` when an input cannot be read."""
+    """Everything the page says, as numbers and days. Raises `CostError` when an input cannot be read.
+    With `home`, a short job id in the changes file is read as that job (`read_changes`)."""
     folder = Path(folder).expanduser()
     if not folder.is_dir():
         raise CostError("no such folder (give the counter's --dir)")
@@ -521,8 +755,9 @@ def gather(
         raise CostError(f"--before-days is {MIN_BEFORE} or more")
     if place_sections not in (1, 2):
         raise CostError("--place-sections is 1 or 2")
-    changes = read_changes(changes_file or folder / "changes.jsonl")
+    changes = read_changes(changes_file or folder / "changes.jsonl", home)
     covered = _coverage(folder)
+    gaps = _gaps(folder)
     # The record's last day is the day the nightly count ran: a part of a day, which would read as
     # a saving. Without --until the page stops the day before it.
     until = until or max(covered[0], covered[1] - timedelta(days=1))
@@ -534,21 +769,31 @@ def gather(
     jobs = []
     for i, name in enumerate(names, start=1):
         own = sorted((c for c in changes if c["job"] == name), key=lambda c: (c["day"], c["line"]))
-        job = {"label": f"j{i}", "name": name} | _job(own, record[name], covered, until, before_days)
+        job = {"label": f"j{i}", "name": name} | _job(own, record[name], covered, until, before_days, gaps)
         if any(c["shared_name"] for c in own):  # `saved note` warned: more than one job has this name
             job["shared_name"] = True
         if not job["in_record"]:  # not in the cost record: listed, and in no sum
             job |= {"known": False, "after_days": [], "measured_median_a_day": None, "days_below": None}
+            job |= {"measured_saved_after": None, "measured_weighted_saved_after": None, "runs_after": None}
+        elif new_names := _renamed(own, job, held):
+            job |= {"known": False, "why": "renamed", "new_names": new_names}
+            job["new_names_count"] = len(new_names)
+            job |= {"measured_median_a_day": None, "measured_weighted_median_a_day": None, "days_below": None}
+            job |= {"measured_saved_after": None, "measured_weighted_saved_after": None, "runs_after": None}
         jobs.append(job)
     by_day: dict[str, dict[str, dict[str, float]]] = {}
     for job in jobs:
         for line in job["after_days"] if job["known"] else []:
-            sums = by_day.setdefault(line["day"], {h: {"tokens": 0, "uncached": 0} for h in HEADINGS})
+            sums = by_day.setdefault(
+                line["day"], {h: {"tokens": 0, "uncached": 0, "weighted": 0.0} for h in HEADINGS}
+            )
             sums[line["from"]]["tokens"] += line["saved"]
             sums[line["from"]]["uncached"] += line["saved_uncached"]
+            sums[line["from"]]["weighted"] += line["saved_weighted"]
     by_day = dict(sorted(by_day.items()))
     total = {
-        h: {k: sum(day[h][k] for day in by_day.values()) for k in ("tokens", "uncached")} for h in HEADINGS
+        h: {k: sum(day[h][k] for day in by_day.values()) for k in ("tokens", "uncached", "weighted")}
+        for h in HEADINGS
     }
     satis_days = sorted(
         {line["day"] for j in jobs if j["known"] for line in j["after_days"] if line["from"] == "satis"}
@@ -560,6 +805,7 @@ def gather(
         "method": "saved-v1",
         "what_this_is": "a before/after count on one agent, not an experiment",
         "covers": {"from": covered[0].isoformat(), "to": covered[1].isoformat()},
+        "gaps": _ranges(gaps),
         "until": until.isoformat(),
         "before_days": before_days,
         "jobs": jobs,
@@ -574,6 +820,33 @@ def gather(
     }
 
 
+def _renamed(own: list[dict[str, Any]], job: dict[str, Any], held: dict[str, date | None]) -> list[str]:
+    """Build 55 (review M2): the scheduled job names first seen in the record on or after the job's
+    first change, when the job has `MIN_AFTER` or more after days and no run in any of them, and its
+    first change is not `stopped`; else []. Jobs are matched by name, so a job renamed at the change
+    would read as wholly saved: such a job is in no sum. A gate that removed every run, with no new
+    name in the record, is measured as before."""
+    first = own[0]
+    after = job["after_days"]
+    if first["what"] == "stopped" or len(after) < MIN_AFTER or any(d["fires"] for d in after):
+        return []
+    return sorted(
+        name
+        for name, seen in held.items()
+        if seen is not None and seen >= first["day"] and name != job["name"]
+    )
+
+
+def _ranges(days: set[date]) -> list[list[str]]:
+    out: list[list[str]] = []
+    for d in sorted(days):
+        if out and date.fromisoformat(out[-1][1]) + timedelta(days=1) == d:
+            out[-1][1] = d.isoformat()
+        else:
+            out.append([d.isoformat(), d.isoformat()])
+    return out
+
+
 def _n(value: float) -> str:
     return f"{value:,.0f}" if value == int(value) else f"{value:,.1f}"
 
@@ -583,6 +856,62 @@ def _fires(n: int) -> str:
 
 
 WHO = {"satis": "proposed by a Satis page", "elsewhere": "not from Satis"}
+#: Build 55 (review M2): a job with no run under its name since the change while a name new since then
+#: is in the record. `{new}`: the new names with --with-text, else their count.
+RENAMED = (
+    "  no run under this name since the change, and a job name new since then is in the record ({new}): "
+    "if this job was renamed, its runs are under the new name. Not counted (in no sum). Record the change "
+    "again under the new name: saved note --job {id} ..."
+)
+#: Build 55 (A23): the cut a forecast was for, by its kind on the token page.
+CUT_WORDS = {
+    "add_pre_check": "a pre-check",
+    "tighten_pre_check": "a pre-check",
+    "smaller_model": "a smaller model",
+}
+OTHER_CUT = (
+    "the forecast was for the page's cut ({words}); this change stopped the job, which removes every run, "
+    "so the measure is not that cut's"
+)
+
+
+def _runs_said(job: dict[str, Any]) -> str:
+    """Build 55 (A26): ", N runs (the before days' rate gives E)" for a job measured against the mean."""
+    said = _expected_said(job)
+    runs = job["after"]["fires"]
+    return f", {runs:,} run{'' if runs == 1 else 's'}{said}" if said else ""
+
+
+def _expected_said(job: dict[str, Any]) -> str:
+    """The a-run forecast line already names the runs: only " (the before days' rate gives E)"."""
+    expected = job["after"].get("runs_expected")
+    if job["before"].get("baseline") != "mean" or expected is None:
+        return ""
+    return f" (the before days' rate gives {_n(expected)})"
+
+
+def _short_window_lines(job: dict[str, Any]) -> list[str]:
+    """Build 55 (A26): one line when the after days hold a whole run or more off the before rate."""
+    if not job.get("known") or not job["after"].get("days"):
+        return []
+    expected = job["after"].get("runs_expected")
+    if job["before"].get("baseline") != "mean" or expected is None:
+        return []
+    runs = job["after"]["fires"]
+    if abs(runs - expected) < 1:
+        return []
+    return [
+        f"  a short window: {runs:,} runs where the before rate gives {_n(expected)}; "
+        "the mean moves with that count"
+    ]
+
+
+def _other_cut_lines(job: dict[str, Any]) -> list[str]:
+    """Build 55 (A23): a stopped job set beside the forecast of a pre-check or a smaller model."""
+    words = CUT_WORDS.get(job.get("forecast_kind") or "")
+    if job.get("first_what") != "stopped" or words is None:
+        return []
+    return ["  " + OTHER_CUT.format(words=words)]
 
 
 def _job_lines(
@@ -619,6 +948,14 @@ def _job_lines(
                 else " (not in the record)"
             )
         )
+    if job.get("why") == "renamed":
+        names = job.get("new_names") or []
+        new = (
+            f"new since then: {', '.join(names)}"
+            if with_text
+            else f"{len(names)} new job name{'' if len(names) == 1 else 's'}"
+        )
+        return [*lines, RENAMED.format(new=new, id="<id>")]
     after, before = job["after"], job["before"]
     after_days = f"{after['days']} day{'' if after['days'] == 1 else 's'}"
     before_days = f"{before['days']} day{'' if before['days'] == 1 else 's'}"
@@ -637,41 +974,91 @@ def _job_lines(
     lines += [
         f"  before: {before_days}, {before['from']} to {before['to']}",
         f"    tokens a day: median {_n(t['median'])}, least {t['least']:,}, most {t['most']:,} "
-        f"(uncached median {_n(before['uncached_median'])})",
+        f"(cost-weighted median {_n(before['weighted_median'])})",
         f"    fires a day: median {_n(f['median'])}, least {f['least']:,}, most {f['most']:,}",
     ]
+    mean = before.get("baseline") == "mean"
+    if mean:
+        base = before["base"]
+        lines.append(
+            f"    the job did not run on every before day: measured against their mean, {_n(base['tokens'])} "
+            f"tokens a day (cost-weighted {_n(base['weighted'])})"
+        )
     if not after["days"]:
         lines.append(f"  after: no day yet (the record covers to {covers_to}, the page counts to {until})")
         return lines
-    lines.append("  after, a day [changes in force]: fires, tokens, saved = the before median less the day")
+    lines.append(
+        "  after, a day [changes in force]: fires, tokens, saved = the before "
+        f"{'mean' if mean else 'median'} less the day"
+    )
     for d in job["after_days"]:
         flag = ", below every before day" if d["below_every_before_day"] else ""
         lines.append(
             f"    {d['day']} [{'+'.join(map(str, d['changes']))}]: {_fires(d['fires'])}, "
-            f"{d['tokens']:,} tokens, saved {_n(d['saved'])} (uncached {_n(d['saved_uncached'])}){flag}"
+            f"{d['tokens']:,} tokens, saved {_n(d['saved'])} (cost-weighted {_n(d['saved_weighted'])}){flag}"
         )
     lines += [
         f"  after: {after_days}, {_fires(after['fires'])}, {after['tokens']:,} tokens; "
-        f"saved {_n(after['saved'])} tokens (uncached {_n(after['saved_uncached'])})",
-        f"  days below every before day: {after['below_every_before_day']} of {after['days']}",
+        f"saved {_n(after['saved'])} tokens (cost-weighted {_n(after['saved_weighted'])}){_runs_said(job)}",
+        f"  days below every before day: {after['below_every_before_day']} of {after['days']}"
+        if not mean
+        else "  days below every before day: not counted (some before days had no run)",
     ]
     return lines
 
 
 def _forecast_lines(job: dict[str, Any]) -> list[str]:
     """The token page's forecast beside what was measured: two numbers side by side, no verdict."""
+    if job.get("why") == "renamed":
+        return []  # in no sum: its lines say why, in place of what was measured
     forecast = job.get("forecast_tokens_a_day")
+    per_run = (job.get("forecast_tokens_a_run"), job.get("forecast_weighted_a_run"))
+    if forecast is None and per_run != (None, None):
+        return _forecast_run_lines(job)
     if forecast is None:
-        return [] if job.get("forecast_recorded", True) else ["  forecast: none recorded"]
-    said = f"  the page forecast {_n(forecast)} a day; "
+        # "none recorded" only for a change a Satis page proposed: a change made elsewhere has none to record
+        if job.get("forecast_recorded", True) or job.get("first_from") != "satis":
+            return []
+        return ["  forecast: none recorded"]
+    # Weighted tokens when the forecast carries them (a line `note` wrote from build 51 on), else tokens.
+    weighed = job.get("forecast_weighted_a_day")
+    unit = "tokens" if weighed is None else "cost-weighted tokens"
+    said = f"  the page forecast {_n(forecast if weighed is None else weighed)} {unit} a day; "
     days = job["days_after"]
     if days < MIN_AFTER:
         return [said + "too few days after to compare"]
-    if job["measured_median_a_day"] is None:
+    measured = job["measured_median_a_day"] if weighed is None else job.get("measured_weighted_median_a_day")
+    if measured is None:
         return [said + "measured: not known (too few days before the change)"]
+    if job.get("measured_basis") == "mean":
+        return [
+            said + f"measured: mean {_n(measured)} {unit} a day over {days} days after "
+            f"(against the before days' mean: the job did not run on every one){_runs_said(job)}"
+        ]
     return [
-        said + f"measured: median {_n(job['measured_median_a_day'])} a day over {days} days after "
-        f"({job['days_below']} of {days} below every day before)"
+        said + f"measured: median {_n(measured)} {unit} a day over {days} days after "
+        # build 56 (L5): the count of days below every before day is counted in plain tokens
+        f"({job['days_below']} of {days} below every day before{'' if weighed is None else ', in tokens'})"
+    ]
+
+
+def _forecast_run_lines(job: dict[str, Any]) -> list[str]:
+    """Build 53: the page's forecast a run (for a job that did not run every day) beside the saving of
+    the after days in all and their runs; the same unit rule and guards as the line a day."""
+    weighed = job.get("forecast_weighted_a_run")
+    unit = "tokens" if weighed is None else "cost-weighted tokens"
+    number = job["forecast_tokens_a_run"] if weighed is None else weighed
+    said = f"  the page forecast about {_n(number)} {unit} a run (the job did not run every day); "
+    days = job["days_after"]
+    if days < MIN_AFTER:
+        return [said + "too few days after to compare"]
+    measured = job.get("measured_weighted_saved_after" if weighed is not None else "measured_saved_after")
+    if measured is None:
+        return [said + "measured: not known (too few days before the change)"]
+    runs = job["runs_after"]
+    return [
+        said + f"measured: {_n(measured)} {unit} saved over {days} days after, "
+        f"{runs:,} run{'' if runs == 1 else 's'}{_expected_said(job)}"
     ]
 
 
@@ -683,8 +1070,17 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "THIS PAGE NAMES YOUR JOBS (--with-text)."
         if with_text
         else "Counts and dates only: jobs are j1, j2, ... by their first change (names with --with-text).",
-        "Tokens: input, cache write, cache read and output together; uncached: without the cache reads.",
+        "Tokens: input, cache write, cache read and output together.",
+        "Cost-weighted: each token weighed by its list-price ratio to fresh input "
+        f"(cache read {WEIGHTS['cache_read']:g},",
+        f"cache write {WEIGHTS['cache_write']:g}, output {WEIGHTS['output']:g}), the same for every model; "
+        "not your bill.",
     ]
+    for lo, hi in found.get("gaps") or []:
+        lines.append(
+            f"No log for {lo if lo == hi else f'{lo} to {hi}'} when the record was brought up to date "
+            "(the agent's log had rotated past it): in neither window."
+        )
     for job in found["jobs"]:
         lines += [
             "",
@@ -697,6 +1093,8 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
                 count=found.get("record_jobs_held", 0),
             ),
             *_forecast_lines(job),
+            *_other_cut_lines(job),
+            *_short_window_lines(job),
         ]
     lines += [
         "",
@@ -708,7 +1106,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         lines.append(f"  {'day':<14}" + "".join(f"{h:>14}" for h in HEADINGS))
         for day, sums in found["saved_by_day"].items():
             lines.append(f"  {day:<14}" + "".join(f"{_n(sums[h]['tokens']):>14}" for h in HEADINGS))
-        for key, word in (("tokens", "all"), ("uncached", "all, uncached")):
+        for key, word in (("tokens", "all"), ("weighted", "cost-weighted")):
             lines.append(f"  {word:<14}" + "".join(f"{_n(found['saved'][h][key]):>14}" for h in HEADINGS))
     lines += ["", *_own_lines(found)]
     return "\n".join([*lines, "", *CLOSING])
@@ -723,14 +1121,14 @@ def _own_lines(found: dict[str, Any]) -> list[str]:
     if review["known"]:
         lines.append(f"  the nightly review: {review['tokens']:,} tokens (its model calls, from usage.jsonl)")
     else:
-        lines.append(f"  the nightly review: not known ({review['why']})")
+        lines.append(f"  the nightly review: {uncounted_words('review', review)}")
     if check["known"]:
         lines.append(
             f"  the check: {check['asks']:,} ask{'' if check['asks'] == 1 else 's'}, "
             f"about {check['tokens']:,} tokens (from characters)"
         )
     else:
-        lines.append(f"  the check: not known ({check['why']})")
+        lines.append(f"  the check: {uncounted_words('check', check)}")
     if placed["known"] and placed.get("rule") == "per_session":
         lines += [
             f"  the placed lessons: about {placed['tokens']:,} tokens ({placed['calls']:,} model calls of "
@@ -748,17 +1146,21 @@ def _own_lines(found: dict[str, Any]) -> list[str]:
             "    no start log: counted as if every session had the lessons",
         ]
     else:
-        lines.append(f"  the placed lessons: not known ({placed['why']})")
+        lines.append(f"  the placed lessons: {uncounted_words('placed', placed)}")
     lines += NOT_COUNTED
     used = f"Net for satis: {_n(satis)} saved less {own['known_tokens']:,} used"
     if not own["left_out"]:
         lines.append(f"{used} = {_n(found['net_satis'])} tokens, over the same {own['days']} days.")
     else:
-        names = ", ".join(word for key, word in PARTS if key in own["left_out"])
-        lines += [
-            f"{used} by the parts known = {_n(found['net_satis'])} tokens, over the same {own['days']} days;",
-            f"  left out, not known: {names}.",
-        ]
+        given = [word for key, word in PARTS if key in own["left_out"] and none_counted(parts[key])]
+        unknown = [word for key, word in PARTS if key in own["left_out"] and not none_counted(parts[key])]
+        lines.append(
+            f"{used} by the parts known = {_n(found['net_satis'])} tokens, over the same {own['days']} days;"
+        )
+        if given:
+            lines.append(f"  no file given, none counted: {', '.join(given)}.")
+        if unknown:
+            lines.append(f"  left out, not known: {', '.join(unknown)}.")
     return lines
 
 
@@ -777,8 +1179,11 @@ def _days_lines(found: dict[str, Any]) -> list[dict[str, Any]]:
                 }
                 | {"before_median": before["tokens"]["median"] if job["known"] else None}
                 | {"before_median_uncached": before.get("uncached_median")}
+                | {"before_median_weighted": before.get("weighted_median")}
+                | {"baseline": before.get("baseline"), "before_base": before.get("base")}
                 | {"what": [job["changes"][n - 1]["what"] for n in d["changes"]]}
                 | {key: d.get(key) for key in ("day", "changes", "from", "fires", "tokens", "uncached")}
+                | {key: d.get(key) for key in ("weighted", "saved_weighted")}
                 | {key: d.get(key) for key in ("saved", "saved_uncached", "below_every_before_day")}
             )
     return out
@@ -855,7 +1260,26 @@ def update_cost(folder: Path, db: Path) -> None:
     if code != 0:
         why = err.getvalue().strip().splitlines()
         why_text = why[-1].removeprefix("satis_counter.cost: ") if why else "the cost command failed"
+        if ONLY_FAILED.fullmatch(why_text):
+            raise OnlyFailedCalls(why_text)
         raise CostError(f"the cost record cannot be brought up to date: {why_text}")
+
+
+def _only_failed() -> re.Pattern[str]:
+    """`cost.ONLY_FAILED_CALLS` as a pattern: its fixed words, any count and days in its fields."""
+    day = r"\d{4}-\d\d-\d\d"
+    marked = cost.ONLY_FAILED_CALLS.format(count="QQCOUNTQQ", s="QQSQQ", first="QQFIRSTQQ", last="QQLASTQQ")
+    pattern = re.escape(marked).replace("QQCOUNTQQ", r"\d+").replace("QQSQQ", "s?")
+    return re.compile(pattern.replace("QQFIRSTQQ", day).replace("QQLASTQQ", day))
+
+
+#: The cost command's refusal on a log that holds failed call attempts and no successful call (spec 45).
+ONLY_FAILED = _only_failed()
+
+
+class OnlyFailedCalls(CostError):
+    """The cost record cannot be brought up to date because the log holds only failed calls; the
+    message is the cost command's own reason (counts and days only)."""
 
 
 #: One job id in several profiles (a cloned profile keeps its jobs' ids). The token page reads a
@@ -867,38 +1291,70 @@ ONE_ID_SEVERAL_PROFILES = (
 )
 
 
+#: `--job` on a home where no profile read holds a job (none in a jobs file, no scheduled run).
+NO_JOBS = "this home has no scheduled jobs"
+NO_SUCH_ID = "no job of this home has that id"
+
+
 class NoteError(CostError):
     """The note cannot be written; the message names no job, profile or path."""
 
 
-def _home_args(home: Path) -> argparse.Namespace:
+class Unwritable(Exception):
+    """The one file a command writes cannot be written; carries the error's kind only, never a path.
+    Any other `OSError` is a file that cannot be read (build 56, L6b)."""
+
+
+UNREADABLE = "satis_counter.saved: a file cannot be read ({kind})"
+
+
+#: Without --to, `note` looks for the job's cut on the pages ending on the change day and the days before
+#: it, this many pages in all (build 46): a cut is often recorded a day or more after the page was read.
+LOOK_BACK_PAGES = 7
+
+
+def _home_args(home: Path, to: date | None = None) -> argparse.Namespace:
     from . import where
 
-    return where.parser().parse_args(["--home", str(home)])
+    argv = ["--home", str(home)] + (["--to", to.isoformat()] if to is not None else [])
+    return where.parser().parse_args(argv)
 
 
-def _find_job(home: Path, short_id: str) -> tuple[dict[str, Any], str, Any, Any]:
-    """The profile and the full id of the one job whose id starts with `short_id`, the page's window
-    and its built page (to read its cuts). Looked up as the token page reads the home."""
+def _page(home: Path, to: date | None = None) -> tuple[Any, dict[str, Any]]:
+    """The token page of the home ending on `to` (default today), built as `where` builds it; its window."""
     from . import where
 
-    if len(short_id) < 8:
-        raise NoteError("--job takes the short id the token page prints (8 characters) or more of the id")
-    args = _home_args(home)
+    args = _home_args(home, to)
     try:
         w = where.window(args)
         profiles, w["twice"] = where.read(args, w["start_ts"], w["end_ts"])
         w["board"] = where.read_boards(args, profiles, w["start_ts"], w["end_ts"])
     except where.WhereError as error:
         raise NoteError(str(error)) from None
-    page = where.Page(profiles, args, w)
+    return where.Page(profiles, args, w), w
+
+
+def _find_job(
+    home: Path, short_id: str, to: date | None = None, built: tuple[Any, dict[str, Any]] | None = None
+) -> tuple[dict[str, Any], str, Any, Any]:
+    """The profile and the full id of the one job whose id starts with `short_id`, the page's window
+    and its built page (to read its cuts). Looked up as the token page ending on `to` reads the home
+    (`built`: that page and its window, already built)."""
+    if len(short_id) < 8:
+        raise NoteError("--job takes the short id the token page prints (8 characters) or more of the id")
+    page, w = built if built is not None else _page(home, to)
     hits: dict[tuple[int, str], dict[str, Any]] = {}
     for p in page.found.read:
         for job_id in {j["id"] for j in page.found.jobs if j["profile"] is p} | set(p["jobs"] or {}):
             if job_id.startswith(short_id):
                 hits[(id(p), job_id)] = p
     if not hits:
-        raise NoteError("no job of this home has that id")
+        read = [id(p) for p in page.found.read]
+        if not any(p["jobs"] for p in page.found.read) and not any(
+            id(j["profile"]) in read for j in page.found.jobs
+        ):
+            raise NoteError(NO_JOBS)
+        raise NoteError(NO_SUCH_ID)
     if len(hits) > 1 and len({job_id for _pid, job_id in hits}) == 1:
         raise NoteError(ONE_ID_SEVERAL_PROFILES.format(n=len(hits)))
     if len(hits) > 1:
@@ -907,26 +1363,79 @@ def _find_job(home: Path, short_id: str) -> tuple[dict[str, Any], str, Any, Any]
     return p, job_id, page, w
 
 
-def _forecast(page: Any, w: dict[str, Any], p: dict[str, Any], job_id: str) -> dict[str, Any] | None:
-    """What the token page states for the job when it is one of its cuts, else None."""
+def _as_live(found: Any, p: dict[str, Any], live_job: str | None) -> Any:
+    """`found` with the page's record of job `live_job` of profile `p` read as live, for the cuts only:
+    a shallow copy holding a copy of that job's record; the page itself is not changed. `found` itself
+    when `live_job` is None or the page holds no record of the job."""
+    if live_job is None or not any(j["id"] == live_job and j["profile"] is p for j in found.jobs):
+        return found
+    read = copy.copy(found)
+    read.jobs = [
+        j | {"status": "live"} if j["id"] == live_job and j["profile"] is p else j for j in found.jobs
+    ]
+    return read
+
+
+def _forecast(
+    page: Any, w: dict[str, Any], p: dict[str, Any], job_id: str, live_job: str | None = None
+) -> dict[str, Any] | None:
+    """What the token page states for the job when it is one of its cuts, else None. `live_job`: a job
+    the person says they stopped on the change day, read as live on this page (it ends on or before it)."""
     from . import where
 
     page.lines()  # fills the jobs named under the refusals, as the page does
-    items = where.cut_items(page.found, frozenset(page.named))[: where.CUTS]
+    items = where.cut_items(_as_live(page.found, p, live_job), frozenset(page.named))[: where.CUTS]
     for item in items:
         j = item["job"]
         if j["id"] != job_id or j["profile"] is not p:
             continue
         out: dict[str, Any] = {"tokens_a_day": None, "kind": item["kind"], "window_days": where.CUT_DAYS}
+        # Build 51: beside the token figures, the same weighed by list price and the share of the home's
+        # cost a day. Every reader of a forecast takes these keys as optional (older lines lack them).
+        part = item.get("share_of_cost")
+        out["share_of_cost"] = None if part is None else round(part, 4)
         if item["saves_a_day"] is None:
-            takes = item["takes_a_day"]
-            return out | {"basis": "trade", "takes_a_day": None if takes is None else round(takes)}
+            takes, weighed = item["takes_a_day"], item.get("takes_weighted_a_day")
+            return out | {
+                "basis": "trade",
+                "takes_a_day": None if takes is None else round(takes),
+                "takes_weighted_a_day": None if weighed is None else round(weighed),
+            }
+        weighed = item.get("saves_weighted_a_day")
         if where.daily(j, w):
-            return out | {"tokens_a_day": round(item["saves_a_day"]), "basis": "a_day"}
+            return out | {
+                "tokens_a_day": round(item["saves_a_day"]),
+                "weighted_a_day": None if weighed is None else round(weighed),
+                "basis": "a_day",
+            }
         days = where.recent(w)[2]
-        a_run = item["saves_a_day"] * days / item["said_nothing"] if item["said_nothing"] else None
-        return out | {"basis": "a_run", "tokens_a_run": None if a_run is None else round(a_run)}
+        q = item["said_nothing"]
+        a_run = item["saves_a_day"] * days / q if q else None
+        weighted_a_run = weighed * days / q if q and weighed is not None else None
+        return out | {
+            "basis": "a_run",
+            "tokens_a_run": None if a_run is None else round(a_run),
+            "weighted_a_run": None if weighted_a_run is None else round(weighted_a_run),
+        }
     return None
+
+
+def _earlier_forecast(
+    home: Path, p: dict[str, Any], job_id: str, day: date, live_job: str | None = None
+) -> tuple[dict[str, Any] | None, date | None]:
+    """The forecast of the latest page before `day` (back to LOOK_BACK_PAGES - 1 days) that names the job
+    as a cut, and that page's last day; (None, None) when none does. The job's profile is matched by its
+    database, since each page reads the home afresh. `live_job`: as `_forecast` takes it."""
+    for back in range(1, LOOK_BACK_PAGES):
+        to = day - timedelta(days=back)
+        page, w = _page(home, to)
+        same = [q for q in page.found.read if q["db"] == p["db"]]
+        if not same:
+            continue
+        forecast = _forecast(page, w, same[0], job_id, live_job)
+        if forecast is not None:
+            return forecast, to
+    return None, None
 
 
 def _job_name(folder: Path, p: dict[str, Any], job_id: str) -> tuple[str, bool]:
@@ -948,13 +1457,45 @@ def _job_name(folder: Path, p: dict[str, Any], job_id: str) -> tuple[str, bool]:
     return name, name in elsewhere
 
 
+def _db_job_name(p: dict[str, Any], job_id: str) -> tuple[str, bool]:
+    """The job's name by the cost record's own rule (`cost.make_runs`: a run's session title before
+    " · ", stripped, else "(no name)"), read from the profile's database over the sessions of the job's
+    runs; and whether another job's runs carry the same name. For a job the record holds no run of."""
+    from . import where_read as rd
+
+    try:
+        con = rd.open_ro(p["db"])
+        try:
+            titles = {
+                sid: title
+                for sid, title in con.execute("SELECT id, title FROM sessions")
+                if isinstance(sid, str) and sid in p["job_of"]
+            }
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error):
+        raise CostError("the agent's database cannot be read") from None
+    names: collections.Counter[str] = collections.Counter()
+    elsewhere: set[str] = set()
+    for sid, title in titles.items():
+        name = (title if isinstance(title, str) else "").split(" · ")[0].strip() or "(no name)"
+        if p["job_of"][sid] == job_id:
+            names[name] += 1
+        else:
+            elsewhere.add(name)
+    if not names:
+        raise NoteError("the cost record holds no run of this job: there is nothing to count it by")
+    name = names.most_common(1)[0][0]
+    return name, name in elsewhere
+
+
 def _days_before(folder: Path, name: str, day: date) -> int:
     """The before days `saved` will count for job `name` changed on `day`; 0 when the record holds no
     line of the job."""
     days = _by_job(folder, {name})[0][name]
     if not days:
         return 0
-    return len(_before_span(days, _coverage(folder), day, BEFORE_DAYS))
+    return len(_before_span(days, _coverage(folder), day, BEFORE_DAYS, _gaps(folder)))
 
 
 def week_command(folder: Path, home: Path) -> str:
@@ -969,21 +1510,44 @@ def week_command(folder: Path, home: Path) -> str:
 
 def note(
     home: Path, folder: Path, short_id: str, what: str, *, came_from: str | None = None,
-    day: date | None = None, text: str | None = None,
+    day: date | None = None, text: str | None = None, to: date | None = None,
 ) -> tuple[dict[str, Any], list[str]]:  # fmt: skip
     """Record one change: bring the cost record up to date, read the token page's cuts, append the
-    line to `<dir>/changes.jsonl`. Returns the line and what to print (at most 6 lines)."""
+    line to `<dir>/changes.jsonl`. Returns the line and what to print (at most 8 lines).
+
+    The page read: with `to`, only the page ending on `to`; else the page ending on the change day,
+    then the pages ending on each of the days before it, LOOK_BACK_PAGES in all, and the first that
+    names the job as a cut gives the forecast. The job itself is found on the first page read."""
     home, folder = Path(home).expanduser(), Path(folder).expanduser()
     if what not in WHATS:
         raise NoteError(f"--what is one of {', '.join(WHATS)}")
     if not home.is_dir():
         raise NoteError("--home is not a folder")
-    p, job_id, page, w = _find_job(home, short_id)
+    first = to if to is not None else day  # None: today's page, built as before
+    p, job_id, page, w = _find_job(home, short_id, first)
     cost.own_folder(folder)
-    update_cost(folder, p["db"])
-    name, shared = _job_name(folder, p, job_id)
-    forecast = _forecast(page, w, p, job_id)
+    failed: str | None = None
+    try:
+        update_cost(folder, p["db"])
+    except OnlyFailedCalls as error:
+        # The log holds failed calls only: the record cannot be brought up to date, but the change is
+        # still worth its line. The name: the record's when it holds a run of the job, else the database's.
+        failed = str(error)
+    try:
+        name, shared = _job_name(folder, p, job_id)
+    except NoteError:
+        if failed is None:
+            raise
+        name, shared = _db_job_name(p, job_id)
     day = day or date.today()
+    page_to: date | None = w["end"]
+    # "I stopped it on DAY": the job was live before DAY, and every page read ends on or before DAY.
+    live_job = job_id if what == "stopped" else None
+    forecast = _forecast(page, w, p, job_id, live_job=live_job)
+    if forecast is None and to is None:
+        forecast, page_to = _earlier_forecast(home, p, job_id, day, live_job=live_job)
+    if forecast is not None and page_to is not None:
+        forecast["page_to"] = page_to.isoformat()
     line: dict[str, Any] = {"day": day.isoformat(), "job": name, "what": what}
     line["from"] = came_from or ("satis" if forecast is not None else "elsewhere")
     if text is not None:
@@ -993,10 +1557,22 @@ def note(
     if shared:
         line["shared_name"] = True
     path = folder / "changes.jsonl"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as changes:
-        changes.write(json.dumps(line, sort_keys=True) + "\n")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as changes:
+            changes.write(json.dumps(line, sort_keys=True) + "\n")
+    except OSError as error:
+        raise Unwritable(type(error).__name__) from None
     said = [f"Recorded in changes.jsonl: job {job_id[:8]}, {what}, from {line['from']}, {day.isoformat()}."]
+    # Build 53: why it is "elsewhere" when no page read named the job (not when the person said so).
+    if forecast is None and came_from is None and to is None:
+        said.append(
+            f"No token page ending on {day.isoformat()} or in the {LOOK_BACK_PAGES - 1} days before "
+            "named this job as a cut. If you read the page with --to, give the same --to here; "
+            "if the cut came from a Satis page, --from satis says so."
+        )
+    elif forecast is None and came_from is None:
+        said.append(f"The token page ending on {to.isoformat()} did not name this job as a cut.")
     if forecast is not None:
         if forecast["basis"] == "a_day":
             said.append(f"The page forecast: saves {_n(forecast['tokens_a_day'])} tokens a day.")
@@ -1004,6 +1580,16 @@ def note(
             said.append(f"The page forecast: saves about {_n(forecast['tokens_a_run'])} tokens a run.")
         elif forecast["basis"] == "trade":
             said.append("The page called this job a trade, not a saving: no forecast.")
+        if page_to is not None and page_to != day:
+            said.append(f"The cut was on the token page ending {page_to.isoformat()}.")
+        words = CUT_WORDS.get(forecast.get("kind") or "")
+        if what == "stopped" and words is not None:  # build 55 (A23)
+            sentence = OTHER_CUT.format(words=words)
+            said.append(sentence[0].upper() + sentence[1:] + ".")
+    if failed is not None:
+        said.append(f"The cost cannot be measured until the log holds a successful model call: {failed}.")
+        said.append(f"In a week: {week_command(folder, home)}")
+        return line, said
     before = _days_before(folder, name, day)
     days = f"{before} day{'' if before == 1 else 's'}"
     said.append(f"The cost record holds {days} of this job before the change.")
@@ -1029,6 +1615,12 @@ def note_parser() -> argparse.ArgumentParser:
         help="whether a Satis page proposed it (default: satis when the job is one of the page's cuts)",
     )  # fmt: skip
     p.add_argument("--day", help="the day of the change, YYYY-MM-DD (default: today)")
+    p.add_argument(
+        "--to", metavar="DAY",
+        help="the last day of the token page you read, YYYY-MM-DD, as you gave it to `where` (default: "
+        "the latest page that names the job as a cut, of those ending on the change day and the 6 days "
+        "before it)",
+    )  # fmt: skip
     p.add_argument("--note", help="your words, kept in the line (printed only with --with-text)")
     p.add_argument(
         "--reader", choices=("hermes", "claude-code"), default="hermes",
@@ -1051,17 +1643,21 @@ def note_main(argv: list[str]) -> int:
         day = _date(args.day) if args.day is not None else None
         if args.day is not None and day is None:
             raise NoteError("--day is a date like 2026-12-14")
+        to = _date(args.to) if args.to is not None else None
+        if args.to is not None and to is None:
+            raise NoteError("--to is a date like 2026-12-14")
         _line, said = note(
             Path(args.home), Path(args.dir), args.job.strip(), args.what,
-            came_from=args.came_from, day=day, text=args.note,
+            came_from=args.came_from, day=day, text=args.note, to=to,
         )  # fmt: skip
     except CostError as error:
         print(f"satis_counter.saved: {error}", file=sys.stderr)
         return 2
+    except Unwritable as error:
+        print(f"satis_counter.saved: changes.jsonl cannot be written ({error})", file=sys.stderr)
+        return 2
     except OSError as error:
-        print(
-            f"satis_counter.saved: changes.jsonl cannot be written ({type(error).__name__})", file=sys.stderr
-        )
+        print(UNREADABLE.format(kind=type(error).__name__), file=sys.stderr)
         return 2
     print("\n".join(said))
     return 0
@@ -1134,7 +1730,7 @@ def parser() -> argparse.ArgumentParser:
 
 def bring_up_to_date(home: Path, folder: Path, changes_file: Path | None) -> None:
     """`--home`: the cost record in --dir brought up to date from the profile of the changed jobs."""
-    names = {c["job"] for c in read_changes(changes_file or folder / "changes.jsonl")}
+    names = {c["job"] for c in read_changes(changes_file or folder / "changes.jsonl", home)}
     dbs = _changed_profiles(home, names)
     if len(dbs) > 1:
         # several profiles ran a job of that name: the one whose sessions the record already counts
@@ -1152,6 +1748,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["note"]:
         return note_main(argv[1:])
     args = parser().parse_args(argv)
+    home = None
     try:
         until = _date(args.until) if args.until is not None else None
         if args.until is not None and until is None:
@@ -1171,16 +1768,22 @@ def main(argv: list[str] | None = None) -> int:
             check_log=Path(args.check_log).expanduser() if args.check_log else None,
             lessons_file=Path(args.lessons_file).expanduser() if args.lessons_file else None,
             place_sections=args.place_sections,
+            home=home,
         )
-        written = write(Path(args.dir), found) if args.write else None
+        written = None
+        if args.write:
+            try:
+                written = write(Path(args.dir), found)
+            except OSError as error:
+                raise Unwritable(type(error).__name__) from None
     except CostError as error:
         print(f"satis_counter.saved: {error}", file=sys.stderr)
         return 2
+    except Unwritable as error:
+        print(f"satis_counter.saved: saved/days.jsonl cannot be written ({error})", file=sys.stderr)
+        return 2
     except OSError as error:
-        print(
-            f"satis_counter.saved: saved/days.jsonl cannot be written ({type(error).__name__})",
-            file=sys.stderr,
-        )
+        print(UNREADABLE.format(kind=type(error).__name__), file=sys.stderr)
         return 2
     if args.json:
         found["written_lines"] = written
@@ -1188,10 +1791,13 @@ def main(argv: list[str] | None = None) -> int:
             found.pop("record_jobs")  # names: with --with-text only
         for job in found["jobs"]:
             job.pop("forecast_recorded", None)  # the page's own: `forecast_tokens_a_day` says null
+            job.pop("first_from", None)  # the page's own: `changes[0].from` says it
+            job.pop("first_what", None)  # the page's own: `changes[0].what` says it
             name = job.pop("name")
             if args.with_text:
                 job["label"] = name
             else:
+                job.pop("new_names", None)  # names: with --with-text only (`new_names_count` stays)
                 for change in job["changes"]:
                     change.pop("note")
         print(json.dumps(found, indent=1, sort_keys=True))

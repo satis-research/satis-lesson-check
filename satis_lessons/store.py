@@ -164,6 +164,8 @@ def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
         error("`origin` is `counted`, `reported` or `written`")
     if "proposed_on" in row and not _is_date(row["proposed_on"]):
         error("`proposed_on` is a date, YYYY-MM-DD")
+    if "proposed_again" in row and not (_is_int(row["proposed_again"]) and row["proposed_again"] >= 0):
+        error("`proposed_again` is a whole number, 0 or more")
     if "kept_on" in row and not _is_date(row["kept_on"]):
         error("`kept_on` is a date, YYYY-MM-DD")
     if "learned_in" in row and not (
@@ -545,6 +547,18 @@ def counter_key(row: Mapping[str, Any], group: str) -> str | None:
     return hashlib.sha256(named.encode()).hexdigest()[:12]
 
 
+def _twin(lesson: Mapping[str, Any], text: str, agent: str) -> bool:
+    """Whether a counter lesson of `agent` with `text` is a twin of `lesson`: the same text exactly, from
+    the same agent, still proposed, counted, and not in the person's own words."""
+    return (
+        lesson.get("text") == text
+        and lesson.get("from") == agent
+        and proposed(lesson)
+        and lesson.get("origin") == "counted"
+        and not own_words(lesson)
+    )
+
+
 def from_counter(
     store: Store | None,
     lessons: Iterable[Mapping[str, Any]],
@@ -568,6 +582,12 @@ def from_counter(
     that lesson's id in this file) is counted the same way on that lesson (`changed["said_no"]`), but
     a lesson in the person's own words is not changed. No repeat is noted on a lesson in the person's
     own words (`own_words`) either: the person may have typed its `from_key`.
+
+    A new counter lesson whose text (after the whitespace join) is exactly that of a lesson already in the
+    store from the same agent that is `proposed`, `origin: counted` and not in the person's own words is
+    not added: its key is seen and maps to that lesson (so its repeats count there), and that lesson's
+    `proposed_again` goes up by 1 (`changed["merged"]` says how many). A twin of a kept or retired
+    lesson is added as before.
     """
     if not _is_label(agent):
         raise LessonsError("the agent's label: lower-case letters, digits, `.`, `_`, `-`; at most 32")
@@ -608,6 +628,13 @@ def from_counter(
         text = " ".join(text.split())
         if len(text) > TEXT_MAX:
             changed["skipped"] += 1  # never cut a person's sentence; they can add it by hand
+            continue
+        twin = next((held for held in store.lessons if _twin(held, text, agent)), None)
+        if twin is not None:
+            # The same text proposed again: one lesson, its count raised, its repeats counted there.
+            twin["proposed_again"] = twin.get("proposed_again", 0) + 1
+            mine[key] = twin
+            changed["merged"] = changed.get("merged", 0) + 1
             continue
         tool = row.get("tool") or []
         if isinstance(tool, str):
@@ -735,7 +762,8 @@ def with_tools(
 def bring(folder: str | Path, group: str, agent: str, out: str | Path) -> dict[str, int]:
     """A counter's folder brought into the lesson file `out` (made when it is not there): numbers only.
 
-    `added`, `said_again`, `skipped` are what this run changed; `lessons` and `kept` what the file
+    `added`, `said_again`, `skipped` (and `merged`, when a text was proposed again) are what this run
+    changed; `lessons` and `kept` what the file
     holds now; `filled` how many of the counter's lessons had their tool read from the step they
     corrected (`with_tools`); `warnings` how many lines `check` has a remark on. A lesson the
     counter no longer lists (a night that waits to be answered again) stays in the file.

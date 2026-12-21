@@ -37,6 +37,7 @@ from typing import Any
 
 from . import cost, where
 from . import where_read as rd
+from .weights import weighted
 
 #: The four numbers an answer's `usage` records, in the page's order: fresh input, written to the
 #: cache, read from the cache, output.
@@ -241,6 +242,7 @@ class Page:
         calls = found["calls"]
         self.total = sum(c["tokens"] for c in calls)
         self.kinds = [sum(c["usage"][i] for c in calls) for i in range(4)]
+        self.weighted = weighted(dict(zip(USAGE, self.kinds, strict=True)))
         self.sub = sum(c["tokens"] for c in calls if c["side"])
         self.models = collections.Counter[str]()
         self.days = collections.Counter[str]()
@@ -318,6 +320,7 @@ class Page:
             [kind, where.short(n), where.pct(n, total)] for kind, n in zip(KINDS, self.kinds, strict=True)
         ]
         out += where.table(["", "", "share"], body)[1:]
+        out += where.cache_cost_line(self.kinds[2], total, self.weighted)
         models = sorted(self.models, key=lambda m: (-self.models[m], m))
         parts = [f"{m} {where.short(self.models[m])} ({where.pct(self.models[m], total)})" for m in models]
         if len(models) > MODELS_SHOWN:

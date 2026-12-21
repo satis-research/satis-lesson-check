@@ -57,6 +57,7 @@ from typing import Any
 from . import cost, shadow
 from . import where_last as last
 from . import where_read as rd
+from .weights import NOTE, WEIGHTS, share, weighted
 
 #: Refusals: an agent is "refused now" with a refusal in the last 24 hours and the last under 6 hours ago.
 RECENT, NOW = 24 * 3600, 6 * 3600
@@ -98,16 +99,17 @@ KIND_KEYS = ("you_typing", "agents_for_agents", "scheduled", "background")
 #: `hermes_cli/config_defaults.py:786-796` sets it on, and the harness's memory guide documents it
 #: ("Disabling automatic reviews": automatic reviews stop, `/refine` still works).
 REVIEW_SETTING = "auxiliary.background_review.enabled"
-#: Under the first cut that suggests a pre-check (once only): try it in shadow first. Two lines: the
-#: sentence, then the command a person runs first (`wrap`, as the counter's guide says), whole on its own
-#: line even when the job's id takes it past the page's width; the cut's job id is filled in, the
-#: pre-check is the person's own.
+#: Under the first cut that suggests a pre-check (once only): try it in shadow first. The sentence
+#: (what a pre-check is, as the harness's cron docs define it, and the command that writes one), wrapped
+#: to the page's width; then the command a person runs first (`wrap`, as the counter's guide says),
+#: whole on its own line even when the job's id takes it past the page's width; the cut's job id is
+#: filled in, the pre-check is the person's own. `wrap` puts the wrapper in the counter's folder.
 SHADOW_HINT = (
-    "     Try it in shadow first (it stops no run), with your pre-check script in place of YOUR_CHECK.py:"
+    "Try it in shadow first (it stops no run). A pre-check is a script whose last printed line is "
+    '{"wakeAgent": false} to skip a run; python3.12 -m satis_counter.shadow starter writes one for you. '
+    "With yours in place of YOUR_CHECK.py:"
 )
-SHADOW_COMMAND = (
-    "python3.12 -m satis_counter.shadow wrap --job {job} --check YOUR_CHECK.py --out satis_shadow_{short}.py"
-)
+SHADOW_COMMAND = "python3.12 -m satis_counter.shadow wrap --job {job} --check YOUR_CHECK.py"
 SHADOW_NOW = "Its pre-check runs in shadow now: satis_counter.shadow report shows what it would skip."
 
 
@@ -247,7 +249,8 @@ def refused_lately(found: rd.Found) -> set[int]:
 
 def cut_items(found: rd.Found, named: frozenset[int] = frozenset()) -> list[dict[str, Any]]:
     """What `cuts` words, as numbers: kind, job (the job's record), tokens a day saved or taken, the
-    counts behind it and the model; in the order `cuts` gives."""
+    same weighed by list price (`weights`) and as a share of the home's weighed tokens a day over the
+    same days (`share_of_cost`), the counts behind it and the model; in the order `cuts` gives."""
     return [item for item, _text in _cuts(found, named)]
 
 
@@ -255,10 +258,10 @@ def cuts(
     found: rd.Found, named: frozenset[int] = frozenset(), picked: list[dict[str, Any]] | None = None
 ) -> list[tuple[float | None, str]]:
     """What could be cut without changing what the agents do: (tokens a day saved, the whole line), the
-    pre-checks largest saving first, then the largest routine job as a trade (no saving: None). The
-    savings and the "still happening" test are from the last CUT_DAYS days; `named`: jobs already
-    named under the refusals. A job that did not run daily in those days is worded per run. `picked`,
-    when given, gets the job of each cut, in the same order."""
+    pre-checks largest share of the home's cost first (ties: the most tokens), then the largest routine
+    job as a trade (no saving: None). The savings and the "still happening" test are from the last
+    CUT_DAYS days; `named`: jobs already named under the refusals. A job that did not run daily in those
+    days is worded per run. `picked`, when given, gets the job of each cut, in the same order."""
     got = _cuts(found, named)
     if picked is not None:
         picked.extend(item["job"] for item, _text in got)
@@ -271,13 +274,33 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
     if days <= 0:
         return []
     home = sum(rd.tokens(r) for p in found.read for r in p["rows"] if since <= r["t"] < until) / days
+    # The home's tokens a day weighed by list price, over the same days: what a cut's share is of.
+    home_weighted = (
+        sum(weighted(r["usage"]) for p in found.read for r in p["rows"] if since <= r["t"] < until) / days
+    )
     floor = max(CUT_FLOOR * home, 1)
     spent: dict[tuple[int, str], int] = collections.Counter()
+    spent_weighted: dict[tuple[int, str], float] = collections.defaultdict(float)
+    # A job's side calls (background rows of its runs' sessions) over the same days. A run read from the
+    # per-fire file has its own total only, without them; a gate that removes the run removes them too.
+    side: dict[tuple[int, str], int] = collections.Counter()
+    side_weighted: dict[tuple[int, str], float] = collections.defaultdict(float)
     for p in found.read:
         for r in p["rows"]:
             job = p["job_of"].get(r["sid"])
             if job is not None and since <= r["t"] < until:
                 spent[(id(p), job)] += rd.tokens(r)
+                spent_weighted[(id(p), job)] += weighted(r["usage"])
+                if r["task"] not in rd.CONVERSATION_TASKS:
+                    side[(id(p), job)] += rd.tokens(r)
+                    side_weighted[(id(p), job)] += weighted(r["usage"])
+
+    def of_cost(a_day: float | None) -> float | None:
+        return None if a_day is None or not home_weighted else a_day / home_weighted
+
+    def cost_said(part: float | None) -> str:
+        return "" if part is None else f"About {share(part, 1)} of this home's cost a day. "
+
     out: list[tuple[float | None, str, dict[str, Any]]] = []
     items: dict[int, dict[str, Any]] = {}
     taken = set(named)
@@ -290,7 +313,23 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
         late = [f for f in j["runs"] if since <= f["t"] < until]
         silent = [f for f in late if f["outcome"] == "said nothing"]
         silent_tokens = sum(f["tokens"] if f["tokens"] is not None else mean for f in silent)
+        # Per-fire runs with a total of their own get the job's side calls a run (the file does not say
+        # which session a fire was), and their tokens are weighed at the ratio of the job's own calls
+        # without them; a run with no total took the job's mean, side calls already in.
+        key = (id(j["profile"]), j["id"])
+        own = [f for f in silent if f["weighted"] is None and f["tokens"] is not None]
+        main = spent[key] - side[key]
+        if own and main > 0:
+            rest = [f for f in silent if f["weighted"] is not None or f["tokens"] is None]
+            ratio = (spent_weighted[key] - side_weighted[key]) / main
+            silent_weighted = sum(_weighed(f, j) for f in rest) + sum(f["tokens"] for f in own) * ratio
+            silent_tokens += len(own) * side[key] / len(late)
+            silent_weighted += len(own) * side_weighted[key] / len(late)
+        else:
+            silent_weighted = sum(_weighed(f, j) for f in silent)
         save = silent_tokens / days
+        save_weighted = silent_weighted / days
+        part = of_cost(save_weighted)
         if save < floor:
             continue  # it has stopped, or nearly
         taken.add(id(j))
@@ -305,6 +344,7 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
                 f"run{'s' * (q != 1)}, "
                 f"on {ran_days(j, w)} of the {CUT_DAYS} days). "
             )
+        text += cost_said(part)
         text += (
             f"{upper(found_job(found, j))} said nothing in {q:,} of {t:,} runs in the last {CUT_DAYS} days. "
         )
@@ -320,11 +360,15 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
             "job": j,
             "saves_a_day": save,
             "takes_a_day": None,
+            "saves_weighted_a_day": save_weighted,
+            "takes_weighted_a_day": None,
+            "share_of_cost": part,
             "said_nothing": q,
             "runs_ended": t,
             "model": None,
         }
-    out.sort(key=lambda item: -(item[0] or 0))
+    # The most of the home's cost first, ties by tokens.
+    out.sort(key=lambda item: (-items[id(item[2])]["saves_weighted_a_day"], -(item[0] or 0)))
     routine = [
         (spent[(id(j["profile"]), j["id"])] / days, j)
         for j in found.jobs
@@ -358,22 +402,53 @@ def _cuts(found: rd.Found, named: frozenset[int]) -> list[tuple[dict[str, Any], 
         models.pop(None, None)
         model = models.most_common(1)[0][0] if models else j.get("model")
         ask = asking(found, [j["profile"]])
+        # A trade worded per run has no figure a day (None), so no share either.
+        takes_weighted = spent_weighted[(id(j["profile"]), j["id"])] / days if every_day else None
+        part = of_cost(takes_weighted)
         items[id(j)] = {
             "kind": "smaller_model",
             "job": j,
             "saves_a_day": None,
             "takes_a_day": a_day if every_day else None,
+            "saves_weighted_a_day": None,
+            "takes_weighted_a_day": takes_weighted,
+            "share_of_cost": part,
             "said_nothing": None,
             "runs_ended": None,
             "model": model,
         }
         text = (
             f"A trade, not a saving: {found_job(found, j)}, the largest routine job, {takes}"
-            f"{f' on {model}' if model else ''}. A smaller model would cost less a run, at the risk of "
-            f"worse work: your call. To try it, {lower(ask)} to run this job on a smaller model."
+            f"{f' on {model}' if model else ''}. {cost_said(part)}A smaller model would cost less a run, "
+            f"at the risk of worse work: your call. To try it, {lower(ask)} to run this job on a smaller "
+            "model."
         )
         out.append((None, text, j))
     return [(items[id(j)], text) for _save, text, j in out]
+
+
+def _weighed(f: dict[str, Any], j: dict[str, Any]) -> float:
+    """A run's tokens weighed by list price. A run read from the per-fire file has its total only: its
+    tokens weighed at the job's own ratio of weighed tokens to tokens; a run with no tokens at all
+    takes the job's mean, as its tokens do."""
+    if f.get("weighted") is not None:
+        return f["weighted"]
+    job_weighted = j.get("weighted", 0.0)
+    if f["tokens"] is not None and j["tokens"]:
+        return f["tokens"] * job_weighted / j["tokens"]
+    return job_weighted / j["count"] if j["count"] else 0.0
+
+
+def cache_cost_line(cached: float, total: float, all_weighted: float) -> list[str]:
+    """Under the split of tokens by kind: the cache reads' share of the tokens and of their weighed cost
+    (`weights`); no line when the weighed total is 0."""
+    if not all_weighted or not total:
+        return []
+    read = cached * WEIGHTS["cache_read"]
+    return [
+        f"  Cache reads are {share(cached, total)} of these tokens and, weighted by list price, "
+        f"{share(read, all_weighted)} of their cost."
+    ]
 
 
 def refused_calls(n: int) -> str:
@@ -437,7 +512,7 @@ def fired_jobs(found: rd.Found, p: dict[str, Any]) -> tuple[list[tuple[dict[str,
 def shadow_hint(job: str) -> list[str]:
     """The lines under a cut that asks for a pre-check: the sentence, then the `wrap` command with the
     cut's job id, whole."""
-    return [SHADOW_HINT, "       " + SHADOW_COMMAND.format(job=job, short=job[:8])]
+    return [*wrapped(SHADOW_HINT, "     ", "     "), "       " + SHADOW_COMMAND.format(job=job)]
 
 
 def pause_command(p: dict[str, Any], job: str, with_text: bool) -> str | None:
@@ -574,10 +649,20 @@ class Page:
             f"Where the tokens went: {w['days']} days, {w['start']} to {w['end']} (the agents' own record)"
         ]
         out += self.refused()
+        if w["end_ts"] <= time.time():  # the --to day is over: "now" on this page is its end
+            out.append(
+                f'(The last 24 hours and "ago" on this page are counted up to the end of {w["end"]}, '
+                "the --to day.)"
+            )
         if f.bad:
             out += wrapped(f"Not read: {agents(f.bad, self.text)}. The reasons are under --all.", "", "  ")
         if not f.total:
-            out += ["", "Nothing to count: no model call of the agents read falls in these days."]
+            day = self.latest_day()
+            out += [
+                "",
+                "Nothing to count: no model call of the agents read falls in these days."
+                + (f" Latest call {day}; try --to {day}." if day else ""),
+            ]
             if self.args.runs and not self.args.all:
                 out.append("The runs files given are shown with --all.")
             return out + (self.rest() if self.args.all else [])
@@ -780,9 +865,13 @@ class Page:
             f"Tokens a day by plan over the last {CUT_DAYS} days, and who asked for them (M = million, "
             "k = thousand):"
         ]
-        out += table(
-            ["plan", "a day", "share", *(HEADS[c] for c in rd.COLUMNS), f"all {self.w['days']} days"], body
-        )
+        if day := self.latest_day():
+            out.append(f"  No model call in the last {CUT_DAYS} days: latest call {day}; try --to {day}.")
+        else:
+            out += table(
+                ["plan", "a day", "share", *(HEADS[c] for c in rd.COLUMNS), f"all {self.w['days']} days"],
+                body,
+            )
         out += wrapped(
             "Handed on: work one agent handed to another (the task board, helpers). On its own: work an "
             "agent "
@@ -795,11 +884,19 @@ class Page:
     # 3
     def cut_lines(self) -> list[str]:
         self.cut_jobs.clear()
-        found = cuts(self.found, frozenset(self.named), self.cut_jobs)
+        got = _cuts(self.found, frozenset(self.named))
+        self.cut_jobs.extend(item["job"] for item, _text in got)
+        found = [(item["saves_a_day"], text) for item, text in got]
+        shares = [item["share_of_cost"] for item, _text in got[:CUTS]]
         out = [f"What could be cut, from the last {CUT_DAYS} days (tokens a day):"]
         ticks, unread = self.shadow_ticks()
         if not found:
-            out.append(f"  Nothing to cut was found in the last {CUT_DAYS} days.")
+            day = self.latest_day()
+            out.append(
+                f"  Nothing to cut: latest call {day}; try --to {day}."
+                if day
+                else f"  Nothing to cut was found in the last {CUT_DAYS} days."
+            )
         hinted = False
         for number, ((save, text), j) in enumerate(zip(found[:CUTS], self.cut_jobs, strict=False), start=1):
             out += wrapped(f"{number}. {text}", "  ", "     ")
@@ -814,6 +911,8 @@ class Page:
                 out += self.shadow_lines(j, ticks)
         if unread:
             out.append("  The shadow log could not be read.")
+        if any(part is not None for part in shares):
+            out += wrapped(NOTE, "  ", "  ")  # once, under the cuts that state a share
         return out
 
     def shadow_ticks(self) -> tuple[list[dict[str, Any]] | None, bool]:
@@ -840,6 +939,18 @@ class Page:
     @property
     def recent(self) -> tuple[float, float, float]:
         return recent(self.w)
+
+    def latest_day(self) -> date | None:
+        """When no model call of the agents read falls in the last CUT_DAYS days: the day of the latest
+        call before the page's end, any day, so the page can say which --to shows one. None when a call
+        falls in those days, when no call is known, and with --all or --json (those stay as they are)."""
+        if self.args.all or getattr(self.args, "json", False):
+            return None
+        since, until, _days = recent(self.w)
+        if any(since <= r["t"] < until for p in self.found.read for r in p["rows"]):
+            return None
+        times = [p["latest"] for p in self.found.read if p.get("latest") is not None]
+        return rd.local_day(max(times)) if times else None
 
     # 4
     def words(self) -> list[str]:
@@ -936,8 +1047,9 @@ class Page:
         for rank, item in enumerate(cut_items(f, frozenset(self.named))[:CUTS], start=1):
             j = item["job"]
             cut = {"rank": rank, "kind": item["kind"], "job": j["id"][:8], "agent": j["profile"]["number"]}
-            for key in ("saves_a_day", "takes_a_day"):
+            for key in ("saves_a_day", "takes_a_day", "saves_weighted_a_day", "takes_weighted_a_day"):
                 cut[key] = None if item[key] is None else round(item[key])
+            cut["share_of_cost"] = None if item["share_of_cost"] is None else round(item["share_of_cost"], 4)
             cut |= {k: item[k] for k in ("said_nothing", "runs_ended", "model")}
             cuts_out.append(named(cut, j))
         return {
@@ -1098,6 +1210,7 @@ class Page:
             body[-1].append(pct(whole, f.total))
         out = ["By agent:", *table(["", *(HEADS[c] for c in rd.COLUMNS), "total", "share"], body)]
         out.append(f"  {pct(f.cached, f.total)} of all tokens were read from the cache.")
+        out += cache_cost_line(f.cached, f.total, f.weighted)
         out.append("By the source the agent records for a session (background calls apart):")
         for name, t in sorted(sources.items(), key=lambda item: (-item[1], item[0])):
             out.append(f"  {name}: {short(t)}")

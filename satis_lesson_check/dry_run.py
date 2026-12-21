@@ -60,7 +60,8 @@ def report(
     given: tuple[str, ...] = (),
     order: str = "repeats",
 ) -> tuple[int, list[str]]:
-    """`(exit code, lines)`: 0 when a call of `tool` would be checked, 1 when it would not.
+    """`(exit code, lines)`: 0 whenever the report is printed, whatever its result (CHECKED, gate_skip or
+    no_lessons); 2 when the lesson file is missing, cannot be read as text or is not satis-lessons/1.
     `given` names the settings that came from the command line (`gate`, `checks_per_day`)."""
     core = _core()
     if checks_per_day is None:
@@ -68,14 +69,14 @@ def report(
     path = Path(lessons_file).expanduser()
     lines: list[str] = []
     if not path.is_file():
-        return 1, [f"No file at {path}: with no lesson file the check does nothing (no_lessons)."]
+        return 2, [f"No file at {path}: with no lesson file the check does nothing (no_lessons)."]
     try:
         rows = core._jsonl(path, first_must_read=True)
     except (OSError, UnicodeDecodeError):
-        return 1, ["The file cannot be read as text: the check would do nothing (no_lessons)."]
+        return 2, ["The file cannot be read as text: the check would do nothing (no_lessons)."]
     headed = bool(rows) and "format" in rows[0]
     if headed and rows[0]["format"] != core.LESSON_FORMAT:
-        return 1, [f"The file's format is not {core.LESSON_FORMAT}: the check reads nothing from it."]
+        return 2, [f"The file's format is not {core.LESSON_FORMAT}: the check reads nothing from it."]
     body = rows[1:] if headed else rows
     states = Counter(str(row.get("state", "kept")) for row in body if isinstance(row.get("text"), str))
     lines.append(
@@ -128,7 +129,7 @@ def report(
                 "read until you review them."
             )
         lines.append(f"Result: a call of '{tool}' would run unchecked (no_lessons). No model call.")
-        return 1, lines
+        return 0, lines
     every = sum(1 for lesson in lessons if lesson.get("tool") is None)
     named = sorted(
         {
@@ -188,7 +189,15 @@ def report(
         f"Result: a call of '{tool}' would be {'CHECKED' if checked else 'run unchecked (gate_skip)'}. "
         "No model call was made and nothing was written."
     )
-    return (0 if checked else 1), lines
+    return 0, lines
+
+
+#: What the exit code says (`--help`; check.md says the same).
+EXIT_STATUS = (
+    "Exit status: 0 when the report is printed, whatever its result (CHECKED, gate_skip or\n"
+    "no_lessons); 2 when a file cannot be read or is not satis-lessons/1, or an option is\n"
+    "wrong; 1 on a Python older than 3.10."
+)
 
 
 #: The gates the report scores, the default first.
@@ -394,7 +403,12 @@ def _config_note(gate: str, checks_per_day: int, given: tuple[str, ...]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n")[0],
+        epilog=EXIT_STATUS,
+        # the epilog as written: argparse would split "satis-lessons/1" at its hyphen
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--lessons-file", required=True)
     parser.add_argument("--tool", default="terminal", help="the tool of the made-up call (default: terminal)")
     parser.add_argument("--gate", choices=["tool", "all"], help="the `gate` your config sets (default: tool)")

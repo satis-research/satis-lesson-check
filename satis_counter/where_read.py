@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cost
+from .weights import weighted
 
 USAGE = ("input", "cache_write", "cache_read", "output")
 #: Session sources (`sessions.source`). `cron`: a scheduled run (`cron/scheduler.py`, platform="cron").
@@ -169,6 +170,7 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
         "refusals": None,  # [(time, plan)] a refused call, or None without a log
         "cli": None,  # the profile as the harness's command names it: "" the home's own, None unknown
         "logs": [],
+        "latest": None,  # the latest row time before the window's end, any day (None: no row)
     }
 
 
@@ -253,6 +255,8 @@ def _keep(
     if t is None:
         p["no_time"] += 1
         return
+    if t < end_ts and (p.get("latest") is None or t > p["latest"]):
+        p["latest"] = t
     if start_ts <= t < end_ts:
         row["t"] = t
         p["rows"].append(row)
@@ -365,7 +369,10 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
         if start_ts <= t < end_ts:
             outcome = "failed" if error is not None else "said nothing" if silent else "said something"
             model = model if isinstance(model, str) and MODEL.fullmatch(model) else None
-            fires.append({"job": job, "t": t, "tokens": total, "outcome": outcome, "model": model})
+            # The file holds a run's total only: its weighted tokens are not known here (None).
+            fires.append(
+                {"job": job, "t": t, "tokens": total, "weighted": None, "outcome": outcome, "model": model}
+            )
     p["fires"] = fires
     p["fires_from"] = first
 
@@ -605,6 +612,7 @@ class Found:
         for number, p in enumerate(ok + bad, start=1):
             p["number"] = number
         self.total = sum(p["tokens"] for p in ok)
+        self.weighted = sum(weighted(r["usage"]) for p in ok for r in p["rows"])
         self.cached = sum(int(r["usage"]["cache_read"]) for p in ok for r in p["rows"])
         self.plans: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
         for p in ok:
@@ -617,11 +625,15 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
     """One line per job of a profile that ran in the window: runs, outcomes, tokens, active days."""
     by_job: dict[str, int] = collections.Counter()
     by_root: dict[str, int] = collections.Counter()
+    weighted_job: dict[str, float] = collections.defaultdict(float)
+    weighted_root: dict[str, float] = collections.defaultdict(float)
     for r in p["rows"]:
         job = p["job_of"].get(r["sid"])
         if job is not None:
             by_job[job] += tokens(r)
             by_root[p["root_of"][r["sid"]]] += tokens(r)
+            weighted_job[job] += weighted(r["usage"])
+            weighted_root[p["root_of"][r["sid"]]] += weighted(r["usage"])
     if p["fires"] is not None:
         fires: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
         for f in p["fires"]:
@@ -629,7 +641,8 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         fires = {
             job: [
-                {"t": t, "tokens": by_root[root], "outcome": p["replies"].get(root, "no reply stored")}
+                {"t": t, "tokens": by_root[root], "weighted": weighted_root[root]}
+                | {"outcome": p["replies"].get(root, "no reply stored")}
                 for root, t in runs.items()
             ]
             for job, runs in p["runs"].items()
@@ -663,6 +676,7 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
                 "count": count,
                 "outcomes": outcomes,
                 "tokens": by_job[job],
+                "weighted": weighted_job[job],
                 "silent_tokens": sum(f["tokens"] if f["tokens"] is not None else mean for f in silent),
                 "days": max(days, 0),
             }

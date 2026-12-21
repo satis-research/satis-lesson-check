@@ -8,6 +8,7 @@ Refused now: agent 2 on plan plan-b: 9 refused calls in the last 24 hours, lates
   Tell whoever runs this machine: pause this job until the plan resets. Or ask agent 1 to do it.
     (The command to pause the job names agent 2's profile: run this page with --with-text to see
     it.)
+(The last 24 hours and "ago" on this page are counted up to the end of 2026-12-10, the --to day.)
 
 Tokens a day by plan over the last 3 days, and who asked for them (M = million, k = thousand):
   plan    a day  share  you typing  handed on  scheduled  on its own  all 10 days
@@ -18,17 +19,24 @@ Tokens a day by plan over the last 3 days, and who asked for them (M = million, 
   started by itself (reviews, titles, summaries, this add-on's check).
 
 What could be cut, from the last 3 days (tokens a day):
-  1. Saves 440k a day (last 3 days). A job of agent 1 (id 8e41d06c) said nothing in 33 of 36 runs
-     in the last 3 days. Ask agent 1 to add a pre-check to this job so it wakes the model only when
-     there is something to say. If only the model can tell (it searches and judges itself), a
-     pre-check cannot help: run the job less often, or name the sources it should read.
-     Try it in shadow first (it stops no run), with your pre-check script in place of YOUR_CHECK.py:
-       python3.12 -m satis_counter.shadow wrap --job 8e41d06c5a2f --check YOUR_CHECK.py --out satis_shadow_8e41d06c.py
-  2. Saves 80k a day (last 3 days). A job of agent 1 (id 3f9c2a7d) said nothing in 3 of 3 runs in
-     the last 3 days. Its pre-check lets these runs through: ask agent 1 to tighten it.
+  1. Saves 440k a day (last 3 days). About 40% of this home's cost a day. A job of agent 1 (id
+     8e41d06c) said nothing in 33 of 36 runs in the last 3 days. Ask agent 1 to add a pre-check to
+     this job so it wakes the model only when there is something to say. If only the model can tell
+     (it searches and judges itself), a pre-check cannot help: run the job less often, or name the
+     sources it should read.
+     Try it in shadow first (it stops no run). A pre-check is a script whose last printed line is
+     {"wakeAgent": false} to skip a run; python3.12 -m satis_counter.shadow starter writes one for
+     you. With yours in place of YOUR_CHECK.py:
+       python3.12 -m satis_counter.shadow wrap --job 8e41d06c5a2f --check YOUR_CHECK.py
+  2. Saves 80k a day (last 3 days). About 7% of this home's cost a day. A job of agent 1 (id
+     3f9c2a7d) said nothing in 3 of 3 runs in the last 3 days. Its pre-check lets these runs
+     through: ask agent 1 to tighten it.
   3. A trade, not a saving: a job of agent 1 (id c27b9e3f), the largest routine job, takes 120k
-     tokens a day (last 3 days) on large-model-1. A smaller model would cost less a run, at the
-     risk of worse work: your call. To try it, ask agent 1 to run this job on a smaller model.
+     tokens a day (last 3 days) on large-model-1. About 11% of this home's cost a day. A smaller
+     model would cost less a run, at the risk of worse work: your call. To try it, ask agent 1 to
+     run this job on a smaller model.
+  Cost shares weigh each token by its list-price ratio to fresh input (cache read 0.1, cache write
+  1.25, output 5), the same for every model. A share of cost, not your bill.
 
 Tokens: the pieces of text a model reads and writes; a plan counts them against its limits.
 Plan: the provider account an agent's calls are billed to, as the agent records it.
