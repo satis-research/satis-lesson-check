@@ -148,6 +148,20 @@ def about_text(about_file: str, agent: str, room: int) -> tuple[str, int, int]:
         return "", 0, 0
 
 
+def _check_command(lessons_file: str) -> str:
+    """`check` on the lesson file as a command that runs as printed from any folder (this Python by
+    its full path, `PYTHONPATH` set, the file quoted); any fault keeps the old generic text."""
+    try:
+        from satis_lessons import review
+
+        path = str(Path(lessons_file).expanduser())
+        return review.printable(f"{review.command()} check {shlex.quote(path)}")
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        return "python -m satis_lessons check FILE"
+
+
 def session_start(args: argparse.Namespace) -> int:
     hook = _input()
     fault = ""
@@ -162,7 +176,7 @@ def session_start(args: argparse.Namespace) -> int:
         # `systemMessage`, which the agent shows to the person in the session itself.
         fault = (
             "satis_claude_code: no lessons placed: the lesson file could not be read as "
-            "`satis-lessons/1` (try: python -m satis_lessons check FILE)"
+            f"`satis-lessons/1` (try: {_check_command(args.lessons_file)})"
         )
         sys.stderr.write(fault + "\n")
         text = ""

@@ -101,6 +101,10 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.11:** when the session-start hook cannot read your lesson file, its one line
+  now names the file and prints a `check` command for it that runs as printed from any folder
+  (before, it said `python -m satis_lessons check FILE`, which stock macOS cannot run). Nothing
+  else changes in what the Claude Code hooks do.
 - **From before 0.1.9:** a label that ends in a line break is no longer taken as a label (the
   lesson file's package); nothing changes in what the Claude Code hooks do.
 - **From before 0.1.8:** the lesson file's own commands gained `export` and `import-text`

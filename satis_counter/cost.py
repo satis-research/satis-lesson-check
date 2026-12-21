@@ -109,6 +109,12 @@ NO_CALL_LINE = (
     "the log holds no `API call` line this reads: either the agent made no model call in these logs, "
     "or its version writes them another way"
 )
+ONLY_FAILED_CALLS = (
+    "the log holds {count} failed model call attempt{s} (API call failed, {first} to {last}) and no "
+    "successful call: the cost record counts only calls that succeeded"
+)
+#: A failed call attempt as the harness logs it (the line's day, nothing of its tail).
+FAILED_CALL = re.compile(r"^(\d{4}-\d\d-\d\d) \d\d:\d\d:\d\d,.*?API call failed \(attempt")
 
 
 def made_a_call(db_path: Path) -> bool | None:
@@ -239,6 +245,19 @@ def _usage(inp: int, cw: int, cr: int, out: int) -> dict[str, int]:
     return {"input": inp, "cache_write": cw, "cache_read": cr, "output": out}
 
 
+def _failed_attempts(logs: list[Path]) -> list[str]:
+    """The day of each failed call attempt line in the logs (only the day is kept)."""
+    days = []
+    for path in logs:
+        with open(path, errors="replace") as lines:
+            for line in lines:
+                if "API call failed (attempt" in line:
+                    m = FAILED_CALL.match(line)
+                    if m:
+                        days.append(m[1])
+    return days
+
+
 def make_runs(
     db_path: Path, logs: list[Path], from_home: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -256,6 +275,13 @@ def make_runs(
         )
     calls, reviews, reviews_without_session = parse_log(logs)
     if not calls:
+        failed = _failed_attempts(logs)
+        if failed:
+            raise CostError(
+                ONLY_FAILED_CALLS.format(
+                    count=len(failed), s="" if len(failed) == 1 else "s", first=min(failed), last=max(failed)
+                )
+            )
         if made_a_call(db_path) is False:
             raise CostError(NO_CALL_YET)
         raise CostError(NO_CALL_LINE)
