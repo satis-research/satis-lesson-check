@@ -450,9 +450,10 @@ def read_starts(path: str | Path) -> list[dict[str, Any]]:
     except (OSError, UnicodeDecodeError) as exc:
         raise LessonsError(f"{path}: cannot be read ({type(exc).__name__})") from None
     rows = []
-    for line in content.splitlines():
+    # Split on the line feed only: `str.splitlines` also breaks on U+2028 and its kin (as `store.py`).
+    for line in content.split("\n"):
         with contextlib.suppress(ValueError):
-            row = json.loads(line)
+            row = json.loads(line.rstrip("\r"))
             if isinstance(row, dict):
                 rows.append(row)
     return rows

@@ -51,10 +51,11 @@ Numbers only no job name path text Jobs are numbered by size
 Home tokens a Below each part its share of and cost weighted list price
 who started the work you typing handed on scheduled its own
 kind token fresh input cache written output model another
-jobs live ran in these runs silent acted seen failed other
+jobs live now ran in these runs silent acted seen failed other
 cuts offered as cut add_pre_check tighten_pre_check smaller_model spoke_lately
 not_read shadow_silences shadow_skips_none silent_work too_few ends_soon mostly_fails
 Could be logs files with outcome
+Up to may older sessions that began before whole counted reviews
 Paste this block it is Read first if like every line count or one our words
 """
 WORDS = frozenset(LISTED.split())
@@ -119,6 +120,7 @@ def block(page: Any) -> list[str]:
         f"Home: {amount(totals['tokens'] / days)} tokens a day. Below: each part a day, its share of tokens "
         "and of cost",
         "(cost: tokens weighted by list price).",
+        *older(doc),
         *split(page, doc),
         *jobs(page, days),
         *cuts(doc),
@@ -127,6 +129,17 @@ def block(page: Any) -> list[str]:
     ]
     check(lines)
     return lines
+
+
+def older(doc: dict[str, Any]) -> list[str]:
+    """How much of the home's tokens may be older than these days; no line when none is."""
+    tokens, total = doc["totals"]["may_be_older"], doc["totals"]["tokens"]
+    if not tokens:
+        return []
+    return [
+        f"Up to {rd.at_most(tokens, total)} of these tokens may be older: sessions that began before "
+        "these days are counted whole."
+    ]
 
 
 def split(page: Any, doc: dict[str, Any]) -> list[str]:
@@ -160,7 +173,7 @@ def split(page: Any, doc: dict[str, Any]) -> list[str]:
     body.append(["by kind of token", "a day", "tokens", "cost"])
     for kind, word in TOKEN_KINDS.items():
         body.append([word, amount(kinds[kind] / days), *shares(kinds[kind], kinds_cost[kind])])
-    if models:
+    if set(models) - {ANOTHER}:  # one line that says "another model 100%" says nothing
         body.append(["by model", "", "tokens", "cost"])
         for name in sorted(models, key=lambda name: (name == ANOTHER, -models[name], name)):
             body.append([name, "", *shares(models[name], models_cost[name])])
@@ -191,8 +204,8 @@ def jobs(page: Any, days: int) -> list[str]:
     if rest := every[JOBS:]:
         body.append(row(f"other {plural(len(rest), 'job')}", rest))
     return [
-        f"scheduled jobs: {live:,} live, {sum(j['count'] > 0 for j in every):,} ran in these days, "
-        f"{whole[-2]} tokens a day, {whole[-1]} of cost",
+        f"scheduled jobs: {live:,} live now, {sum(j['count'] > 0 for j in every):,} ran in these days, "
+        f"{whole[-2]} tokens a day, {whole[-1]} of cost (with reviews)",
         *where.table(
             ["", "runs", "silent", "only read", "acted", "not seen", "failed", "a day", "cost"], body
         ),

@@ -208,7 +208,7 @@ def _steps(text: str) -> tuple[list[tuple[str, int | None]], int]:
     """The labelled file's steps `(tool, lesson id or None)` and how many lines are passed over."""
     steps: list[tuple[str, int | None]] = []
     passed = 0
-    for line in text.splitlines():
+    for line in _core()._lines(text):
         if not line.strip():
             continue
         value = None

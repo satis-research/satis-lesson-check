@@ -221,7 +221,9 @@ keeps the old settings until it exits. To stop: `place: "off"` (or remove the li
   `<hermes home>/plugin-data/satis_lesson_check/starts.jsonl` (beside the check's log): the time,
   a code, a 12-character hash of the session id, the `section` (1, or 2 for the second) and
   counts (`kept`, `lessons` placed, `left` out for room, `chars`; in the second section's row,
-  `left` is what is still left out after both). Never a lesson's text. `placed` means the block was handed to Hermes.
+  `left` is what is still left out after both). Never a lesson's text. A new log is readable by you
+  only; one that is already there keeps the permissions it has, so for one made by an earlier version type
+  `chmod 600 <hermes home>/plugin-data/satis_lesson_check/starts.jsonl` once. `placed` means the block was handed to Hermes.
   Hermes's own log gives `chars` one less than ours: it leaves out the block's last line end.
   Each `placed` and `kept_last_block` row also holds `placed_ids`: the ids of the lessons in that
   section, in order (at most 50; `placed_ids_more` counts the rest). Ids, never text.

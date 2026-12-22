@@ -14,6 +14,11 @@ from typing import Any
 
 #: The weight of each kind of token: its list-price ratio to a fresh input token (the defaults).
 WEIGHTS = {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0}
+#: A cache write kept for an hour lists at 2 times fresh input (the 1.25 above is one kept for 5 minutes; the
+#: same price page as below, read 2026-12-21). Only Claude Code's session files say how long a write is kept.
+WRITE_ONE_HOUR = 2.0
+#: In a usage given to `weighted`: how many of its cache-write tokens are kept for an hour.
+HOUR = "cache_write_one_hour"
 #: The same four kinds as Claude Code's session files name them.
 CLAUDE_KEYS = {
     "input_tokens": "input",
@@ -92,7 +97,8 @@ def prompt_factor(usage: Mapping[str, Any], model: Any = None) -> float:
 def weighted(usage: Mapping[str, Any], model: Any = None, *, one_call: bool = False) -> float:
     """The tokens of one usage weighed by `WEIGHTS`, a cache read by its model's ratio
     (`cache_read_weight`). Takes the Hermes keys (`input`, `cache_write`, `cache_read`, `output`) and the
-    Claude Code keys; a missing or non-numeric value counts 0. With `one_call` (the usage is one call's,
+    Claude Code keys; a missing or non-numeric value counts 0. `HOUR`, a part of the cache writes already
+    counted, adds what an hour costs above 5 minutes. With `one_call` (the usage is one call's,
     not a sum), the long-prompt step of `LONG_PROMPT_BY_MODEL` applies."""
     if not isinstance(usage, Mapping):
         return 0.0
@@ -102,6 +108,7 @@ def weighted(usage: Mapping[str, Any], model: Any = None, *, one_call: bool = Fa
         kind = key if key in WEIGHTS else CLAUDE_KEYS.get(key)
         if kind is not None:
             total += (read if kind == "cache_read" else WEIGHTS[kind]) * _count(value)
+    total += (WRITE_ONE_HOUR - WEIGHTS["cache_write"]) * _count(usage.get(HOUR))
     return total * prompt_factor(usage, model) if one_call else total
 
 

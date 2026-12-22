@@ -246,6 +246,15 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
     }
 
 
+def _asked(row: dict[str, Any]) -> bool:
+    """Whether a line of the check's log is one for which the model was asked. A `timeout` may have ended
+    before the prompt was sent (a slow read): it counts when the line says `asked: true`, or, in a line
+    with no such field (written before the check wrote it), when it holds `prompt_chars`."""
+    if row.get("code") != "timeout":
+        return row.get("code") in ASKED
+    return row["asked"] is True if "asked" in row else "prompt_chars" in row
+
+
 def _check(path: Path | None, start: float, end: float) -> dict[str, Any] | None:
     if path is None:
         return None
@@ -253,7 +262,7 @@ def _check(path: Path | None, start: float, end: float) -> dict[str, Any] | None
     codes: dict[str, int] = {}
     for row in rows:
         codes[str(row.get("code"))] = codes.get(str(row.get("code")), 0) + 1
-    asked = [row for row in rows if row.get("code") in ASKED]
+    asked = [row for row in rows if _asked(row)]
     return {
         "seen": len(rows),
         "asked": len(asked),

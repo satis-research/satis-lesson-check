@@ -221,7 +221,7 @@ def why(page: Any, item: dict[str, Any]) -> str:
     dates = f" {dates}" if dates else ""
     counted = f"on my token page of {w['start']} to {w['end']}"
     if item["kind"] == "smaller_model":
-        on = f" on {item['model']}" if item["model"] else ""
+        on = where.model_said(item)
         part = item["share_of_cost"]
         cost = "" if part is None else f", about {share(part, 1)} of this home's cost a day"
         return f"Why: {counted}, it is the largest routine job: it {item['takes']}{on}{cost}.{dates}"

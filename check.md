@@ -70,6 +70,9 @@ one turn (3 by default) the rest of that turn runs unchecked.
 `hermes plugins config satis_lesson_check` lists these (the manifest carries them as `config_schema`).
 Each can also come from an environment variable `SATIS_LESSON_CHECK_<SETTING>`.
 
+A new log is readable by you only; a log that is already there keeps the permissions it has, so for one
+made by an earlier version type `chmod 600 <hermes home>/plugin-data/satis_lesson_check/checks.jsonl` once.
+
 ### A cheaper model for the check
 
 Unless you say otherwise, the check is asked of your agent's own main model. To give it its own

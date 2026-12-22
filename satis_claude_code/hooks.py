@@ -101,7 +101,10 @@ def _last_nudged(folder: str | None) -> date | None:
     latest = 0.0
     with (
         contextlib.suppress(OSError, ValueError),
-        (Path(folder).expanduser() / "starts.jsonl").open("rb") as log,
+        # not through a link, as `_log`: what another file says never changes the answer
+        os.fdopen(
+            os.open(Path(folder).expanduser() / "starts.jsonl", os.O_RDONLY | os.O_NOFOLLOW), "rb"
+        ) as log,
     ):
         log.seek(0, os.SEEK_END)
         log.seek(max(0, log.tell() - NUDGE_TAIL))
@@ -260,8 +263,10 @@ class _State:
             for old in list(turns)[: max(0, len(turns) - TURNS_KEPT)]:
                 del turns[old]
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(turns), encoding="utf-8")
-            tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)  # a left-over entry itself, never what a link of that name points to
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(json.dumps(turns))
             os.replace(tmp, self.path)
 
 
@@ -341,9 +346,11 @@ def _log(folder: str | None, row: dict[str, Any], name: str = "checks.jsonl") ->
         path = Path(folder).expanduser()
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         log = path / name
-        with log.open("a", encoding="utf-8") as out:
+        # The folder is ours: a link of this name was made by somebody else, so nothing is written (OSError).
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+        with os.fdopen(os.open(log, flags, 0o600), "a", encoding="utf-8") as out:
+            os.fchmod(out.fileno(), 0o600)
             out.write(json.dumps(row, sort_keys=True) + "\n")
-        log.chmod(0o600)
 
 
 def pre_tool(args: argparse.Namespace) -> int:

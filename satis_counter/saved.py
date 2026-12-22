@@ -1458,10 +1458,8 @@ def write(folder: Path, found: dict[str, Any]) -> int:
     os.makedirs(out, mode=0o700, exist_ok=True)
     os.chmod(out, 0o700)
     rows = _days_lines(found)
-    tmp = out / "days.jsonl.tmp"
-    tmp.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, out / "days.jsonl")
+    text = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
+    cost.replace_file(out / "days.jsonl.tmp", out / "days.jsonl", text)
     return len(rows)
 
 

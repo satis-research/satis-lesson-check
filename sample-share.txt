@@ -1,4 +1,4 @@
-satis-where share/1, version 0.1.17: 10 days, 2 agents read, 0 not read
+satis-where share/1, version 0.1.18: 10 days, 2 agents read, 0 not read
 Numbers only: no job name, no path, no text. Jobs are numbered by size.
 Home: 1.2M tokens a day. Below: each part a day, its share of tokens and of cost
 (cost: tokens weighted by list price).
@@ -12,9 +12,7 @@ Home: 1.2M tokens a day. Below: each part a day, its share of tokens and of cost
   cache written              48k      4%   22%
   cache read                990k     86%   36%
   output                       0      0%    0%
-  by model                        tokens  cost
-  another model                     100%  100%
-scheduled jobs: 5 live, 5 ran in these days, 478k tokens a day, 53% of cost
+scheduled jobs: 5 live now, 5 ran in these days, 478k tokens a day, 53% of cost (with reviews)
          runs  silent  only read  acted  not seen  failed  a day  cost
   job 1    60      55         55      0         0       0   240k   27%
   job 2    10       0          0      0         0       0   120k   13%

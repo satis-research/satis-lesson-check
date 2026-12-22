@@ -25,7 +25,6 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
     sys.exit(2)
 
 import argparse
-import contextlib
 import os
 import re
 import shlex
@@ -33,7 +32,7 @@ import zoneinfo
 from pathlib import Path
 from typing import Any
 
-from . import started
+from . import cost, started
 
 PROG = "satis_counter.shadow starter"
 KINDS = ("command", "files", "hours")
@@ -117,11 +116,24 @@ def is_folder(st):
     return (st.st_mode & 0o170000) == 0o040000
 
 
+def is_link(st):
+    return (st.st_mode & 0o170000) == 0o120000
+
+
 def files_fingerprint():
     lines = []
 
-    def add(path, st):
-        lines.append("%s\\0%d\\0%d\\n" % (path, st.st_size, st.st_mtime_ns))
+    def add(path, st, *more):
+        # which file it is and when its entry changed too: another file moved to this name can have the
+        # size and the time of the one before
+        line = [path] + ["%d" % n for n in (st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns)]
+        if is_link(st):
+            # A link: also the text it points to, the file reached in the end (it may go through other
+            # links) and that file's size and time. One that points to nothing cannot be read.
+            end = os.stat(path)
+            line += [os.readlink(path), os.path.realpath(path)]
+            line += ["%d" % n for n in (end.st_size, end.st_mtime_ns, end.st_ino, end.st_ctime_ns)]
+        lines.append("\\0".join(line + list(more)) + "\\n")
         if len(lines) > MAX_ENTRIES:
             raise Doubt("too many entries (over 5,000)")
 
@@ -130,9 +142,9 @@ def files_fingerprint():
 
     try:
         for top in PATHS:
-            st = os.lstat(top)
-            add(top, st)
-            if not is_folder(st):
+            # where the path leads: a folder on the way to it may be a link that is moved
+            add(top, os.lstat(top), os.path.realpath(top))
+            if not is_folder(os.stat(top)):
                 continue
             for here, folders, files in os.walk(top, onerror=fail, followlinks=False):
                 rel = os.path.relpath(here, top)
@@ -165,12 +177,14 @@ def read_state():
 def write_state(digest):
     text = json.dumps({"hash": digest, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     tmp = STATE + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
+        os.unlink(tmp)  # a left-over entry itself, never the file a link of that name points to
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
         os.fchmod(fd, 0o600)
-        os.write(fd, (text + "\\n").encode("utf-8"))
-    finally:
-        os.close(fd)
+        handle.write((text + "\\n").encode("utf-8"))
     os.replace(tmp, STATE)
 
 
@@ -210,7 +224,19 @@ def hours_wake():
 def check():
     if KIND == "hours":
         return hours_wake(), None
-    digest = command_fingerprint() if KIND == "command" else files_fingerprint()
+    if KIND == "command":
+        digest = command_fingerprint()
+    else:
+        try:
+            digest = files_fingerprint()
+        except Doubt:
+            # The model is woken and sees a path gone or closed. When it is back as it was before, that is
+            # a change too: what was seen before the doubt is forgotten, so the next run wakes.
+            try:
+                os.unlink(STATE)
+            except OSError:
+                pass
+            raise
     old, why = read_state()
     write_state(digest)
     if old is None:
@@ -338,8 +364,9 @@ def _validate(args: argparse.Namespace) -> dict[str, Any]:
             raise StarterError("--kind files needs --path")
         paths = []
         for given in args.path:
-            path = Path(given).expanduser().resolve()
-            if not os.path.lexists(path):
+            # as given, not resolved: a link that is moved to another file is a change the pre-check sees
+            path = Path(given).expanduser().absolute()
+            if not os.path.exists(path):
                 raise StarterError("--path does not exist")
             paths.append(str(path))
     else:
@@ -353,18 +380,10 @@ def _validate(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _write(out: Path, text: str) -> None:
-    tmp = Path(f"{out}.tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755)
-        try:
-            os.fchmod(fd, 0o755)
-            os.write(fd, text.encode("utf-8"))
-        finally:
-            os.close(fd)
-        os.replace(tmp, out)
+        # it holds the person's own command and paths: only they can read it (and run it)
+        cost.replace_file(Path(f"{out}.tmp"), out, text, mode=0o700)
     except OSError as error:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
         raise StarterError(f"the pre-check could not be written ({type(error).__name__})") from None
 
 
@@ -385,12 +404,12 @@ def starter(args: argparse.Namespace) -> int:
             "FOLDER": repr(str(out.parent)),
         }
     )
+    # also without --force: the state of a script that was deleted would make the first run skip
+    try:
+        state.unlink(missing_ok=True)
+    except OSError as error:
+        raise StarterError(f"the old state could not be removed ({type(error).__name__})") from None
     _write(out, text)
-    if args.force:
-        try:
-            state.unlink(missing_ok=True)
-        except OSError as error:
-            raise StarterError(f"the old state could not be removed ({type(error).__name__})") from None
     if args.tz is not None and not _known_zone(args.tz):
         print(f"{PROG}: {UNKNOWN_ZONE}", file=sys.stderr)
     what = WHAT[v["kind"]]

@@ -18,6 +18,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -203,13 +204,28 @@ def _int(value: Any, default: int = -1) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
+def _lines(text: str) -> list[str]:
+    """The lines of a `.jsonl` text: split at the line feed only, a trailing carriage return taken off
+    (`str.splitlines` also splits at U+2028 and its kin, which JSON allows inside a text)."""
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
+def _append(path: Path, line: str) -> None:
+    """One line at the end of a log. Its path is the person's choice, so a link is followed. A new file is
+    readable by its owner only and so is a new folder; a file that is already there keeps its mode."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as out:
+        out.write(line)
+
+
 def _jsonl(path: Path, first_must_read: bool = False) -> list[dict[str, Any]]:
     """The file's JSON objects, one a line. With `first_must_read`, a first line that is not one
     gives `[]`: it may be a lesson file's damaged header, and without the header the file would
     be read as a counter's, where a retired lesson is a lesson like the others."""
     rows: list[dict[str, Any]] = []
     first = True
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in _lines(path.read_text(encoding="utf-8")):
         if not line.strip():
             continue
         value = None
@@ -963,10 +979,7 @@ class Checker:
         row = {"t": round(time.time(), 3), "code": code, "mode": self.settings.mode, **record}
         with contextlib.suppress(TypeError, ValueError):
             try:
-                path = Path(self.log_file)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as out:
-                    out.write(json.dumps(row, sort_keys=True) + "\n")
+                _append(Path(self.log_file), json.dumps(row, sort_keys=True) + "\n")
                 self._log_failed = False
             except OSError:
                 self._log_failed = True  # with a daily limit set, the next call runs unchecked (`no_log`)
@@ -1367,6 +1380,4 @@ class Placer:
         if self.log_file is None:
             return
         with contextlib.suppress(OSError, TypeError, ValueError):
-            self.log_file.parent.mkdir(parents=True, exist_ok=True)
-            with self.log_file.open("a", encoding="utf-8") as out:
-                out.write(json.dumps({"t": round(time.time(), 3), **row}, sort_keys=True) + "\n")
+            _append(self.log_file, json.dumps({"t": round(time.time(), 3), **row}, sort_keys=True) + "\n")

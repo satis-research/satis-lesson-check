@@ -431,7 +431,7 @@ days' spread is not told from an ordinary day. The sums are split by where the c
 add-on's own use on the days credited to Satis against the saving, in three parts. The nightly
 review: its tokens, from `usage.jsonl`. The check: its asks before a tool call and about how many
 tokens their prompts held (from characters), from its log (`--check-log FILE`, its `log_file`
-setting). The placed lessons: when the start log (`starts.jsonl` beside `--check-log`) can be read,
+setting); a check that ran out of time before the model was asked is no ask, here and on the receipt. The placed lessons: when the start log (`starts.jsonl` beside `--check-log`) can be read,
 the characters placed in each session, as tokens, times that session's model calls on those days (a
 session given no lessons counts nothing); only without it, the upper bound that follows. At most
 the characters of the block the add-on builds from your lesson
@@ -477,7 +477,9 @@ for which profile, when, and whether the plan turned the start away. Never a tas
 or error. A refused call is counted once by its session (the harness writes a line for each retry,
 and the lines of many sessions can share one thread); a line with no session counts by its thread.
 Where a home has no per-run file, a run's stored replies are read in memory to find the last one, and none
-is kept or printed. The same database reached twice is read once. Opening never leaves a side file beside a database.
+is kept or printed; it "sent nothing" when it is `[SILENT]` alone, at its start or on its own last line, or when the
+whole reply is `NO_REPLY`, `NO REPLY` or `SILENT`. The same database reached twice, also under a second name, is read once. A profile that is a link to a folder outside
+the home is counted, because the agent runs it as one of the home's own; the page says how many there are. Opening never leaves a side file beside a database.
 It calls no model and uses no network. `--state-db FILE` reads single databases instead of a home
 (then the task board is not read).
 
@@ -515,7 +517,8 @@ screen (about 50 lines) of 100 characters:
    over all the days of the page. A plan with nothing in the last 3 days shows 0 and no share.
    Here and below, "the last 3 days" are the 72 hours up to the window's end (or up to now), not
    three calendar days: a page read in the morning would otherwise count that morning's few hours
-   as a whole day, and every "a day" figure would come out low.
+   as a whole day, and every "a day" figure would come out low. A page of one or two days (`--days 1`
+   or `2`) has no third day: it says "the last day" or "the last 2 days", and counts over those.
 3. What could be cut, at most three lines, each with one sentence to say. Nothing is offered whose
    spend in the last 3 days is about zero (under 1% of the home's tokens a day). First, a live job
    with at least 10 runs in the window of which at least 80% sent nothing, and whose silent runs only
@@ -559,7 +562,8 @@ screen (about 50 lines) of 100 characters:
    runs and on how many days. Then the live job that takes the most tokens a day now (one that runs
    daily; not one named above, not one that mostly fails), as a trade with no saving figure: what it
    takes a day, its share of the home's cost a day, and on which model (as the harness's per-fire
-   file records it); when no such job runs
+   file records it; when only the jobs file names one, the line says `set to <model> now`, since its runs
+   may have used another, and does not say what another model would cost); when no such job runs
    daily, the one that takes the most a run, with its runs. A smaller model would cost less a run at
    the risk of worse work, and you decide. An agent refused now is asked once its plan resets.
    Background reviews are a choice of their own, under `--all`. A run that failed is never "sent
@@ -578,6 +582,12 @@ on the models named in `satis_counter/weights.py`. The line then says so: "cache
 on the models whose price page lists that". A model not in that list is weighed at 0.1. On the
 Claude Code page, a claude-haiku-5-5 call with a prompt over 100,000 tokens is weighed 5 times, as
 it is priced. For money, write a price file and pass `--prices FILE` to the weekly receipt.
+
+**A session counts whole on the day of its last call.** The agent's database keeps one total for a session and
+model, not one a day. So a chat of three weeks that you used this morning is in the last 3 days with all its
+tokens. When a tenth or more of those tokens are in sessions that began earlier, the page says so under the table
+("Up to 75% of these tokens may be older than the last 3 days"), and so do `--share` and "Since the last page". How much of it
+is really older the database does not say. The figures of a job's runs and of Claude Code do not have this.
 
 `--all` adds: each agent and what was read for it (rows that began before the window, lines that
 did not read, refused calls in the log), and the task board (read, with its starts and refused
@@ -627,8 +637,11 @@ named then that has since gained a pre-check, been paused or been removed, its t
 now. A record under a day old is kept as it is, so two runs in a row compare with the same one.
 The record also holds the tokens a day by who asked over those 3 days, and the section sets them beside
 today's, so a page that names no cut still says a week later what changed. It is what was used: less is
-not a saving by itself. When another number of agents could be read, or none of the record's jobs is in
-this home, they are not compared. A record over a day old is replaced at each run: for a comparison over
+not a saving by itself. When another number of agents could be read, they are not compared. The record
+holds a mark of its home too (a salted hash of the paths of the databases read, never a path): a record of
+another home is not compared at all, the page says so in one line, and it is not replaced while it is under a
+day old. Give each home its own `--dir`. A record written before the mark is compared when at least one of its
+jobs is in this home. A record over a day old is replaced at each run: for a comparison over
 a week, run it today and in seven days, not in between.
 
 **What it does not know.** How large your plan's window is, and how it weighs cached tokens; what a
@@ -851,12 +864,12 @@ Not shown on a real harness yet.
 `where/where.json`, not the `.txt`). Top keys: `schema` (`satis.where/1`), `from`, `to`, `days`,
 `totals`, `by_kind`, `agents`, `jobs`, `refused`, `cuts`, `spoke_lately`, `not_offered`,
 `silent_run_tools`, `silent_runs_without_calls`.
-- `totals`: `tokens`, `cache_read`, `agents_read`, `agents_not_read`.
+- `totals`: `tokens`, `cache_read`, `may_be_older` and `may_be_older_3_days` (tokens of sessions that began before the page's days, and before the last 3), `agents_read`, `agents_not_read`, `linked_profiles` (of the profiles read, those that are a link to a folder outside their home).
 - `by_kind`, one per plan: `plan`, `you_typing`, `agents_for_agents`, `scheduled`, `background`, `total`.
-- `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback`, `fire_file`, `fire_lines_without_outcome` (runs in these days whose per-fire line does not say whether the run was silent), `jobs_file`, `refused_24h`, `refused_in_log`.
+- `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback` (sessions in these days read from their own totals: they had no per-call row, or one with no count), `fire_file`, `fire_lines_without_outcome` (runs in these days whose per-fire line does not say whether the run was silent), `jobs_file`, `refused_24h`, `refused_in_log`.
 - `jobs`: `job`, `agent`, `status`, `pre_check`, `runs`, `said_nothing`, `said_something`, `failed`, `no_reply_stored`, `tokens`, `silent_tokens`, `days`, `only_read`, `acted`, `unseen` (the runs in `said_nothing`, by what they did).
 - `refused`: `agent`, `plan`, `calls_24h`, `last_seconds_ago`, `refused_now`, `only_failed`, `jobs` (`job`, `runs`, `failed`).
-- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `said_nothing_all_days`, `runs_ended_all_days`, `model`, `replay`, `replay_long`, `names_dates` (`null`, `"past"` or `"later"`; with `--with-text` also `latest_date`). The `_all_days` pair counts the page's days, the pair before it the last 3. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same days, from 0 to 1, to 4 places; each is null where its token figure is. For a pre-check, `replay` holds what `saves_a_day` is made of (the last 14 days: `days`, `runs_ended`, `only_read`, `acted`, `unseen`, `tokens` of the runs that only read, `days_held`) and `replay_long` the same for 30 days; both are null for a trade. `saves_a_day` is the lower of `replay_a_day` (the last 14 days) and `recent_a_day` (the last 3); `a_day_from` says which: `"replay"` or `"recent"`. The three are null for a trade.
+- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `said_nothing_all_days`, `runs_ended_all_days`, `model`, `model_from`, `saves_a_run`, `takes_a_run`, `replay`, `replay_long`, `names_dates` (`null`, `"past"` or `"later"`; with `--with-text` also `latest_date`). The `_all_days` pair counts the page's days, the pair before it the last 3. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same days, from 0 to 1, to 4 places; each is null where its token figure is. For a pre-check, `replay` holds what `saves_a_day` is made of (the last 14 days: `days`, `runs_ended`, `only_read`, `acted`, `unseen`, `tokens` of the runs that only read, `days_held`) and `replay_long` the same for 30 days; both are null for a trade. `saves_a_day` is the lower of `replay_a_day` (the last 14 days) and `recent_a_day` (the last 3); `a_day_from` says which: `"replay"` or `"recent"`. The three are null for a trade. A cut the page words "a run" (its job does not run daily) has no figure a day: every `_a_day` key, `a_day_from` and `share_of_cost` are null, and `saves_a_run` (a pre-check) or `takes_a_run` (a trade) holds the number the page prints; both are null for a cut said a day. `model_from`: `"run"` when a run's own line gave the trade's `model`, `"setting"` when only the jobs file names it, else null.
 - `spoke_lately`, every job not offered because it spoke lately: `job`, `agent`, `quiet`, `told` (the page's days), `recent_quiet`, `recent_told` (the last 3).
 - `not_offered`, every mostly silent job that is no cut by the rule, and a job that would be the trade but may be about to end: `job`, `agent`, `reason` (`silent_work`: too many of its silent runs wrote, sent or ran something; `not_read`: they cannot be read; `too_few` in 14 days; `ends_soon`: its instructions name a date in the next 14 days; `mostly_fails`: more failed than quiet runs in 14 days; `shadow_silences` and `shadow_skips_none`: its pre-check in shadow) and `replay` (null when it was not read).
 - `silent_run_tools`, the tools the runs that sent nothing called in these days, most called first: `tool` (the harness's own name; every other tool together as `"other"`, last), `calls`, `runs`. `silent_runs_without_calls`: how many of those runs called none. Runs whose calls could not be read are in neither.
@@ -872,11 +885,17 @@ the model sleep only when the answer is surely no. Three kinds:
 - `--kind command --command 'CMD'`: runs your command (30 seconds at most); wakes when its output
   changed.
 - `--kind files --path FILE_OR_FOLDER` (more than one allowed): wakes when a name, size or time
-  changed, three levels deep, at most 5,000 entries. Contents are not read.
+  changed (or another file took their name), three levels deep, at most 5,000 entries. Contents are not read. After a run on which
+  something could not be read, the next one wakes too. A link is watched as a link:
+  it wakes when the link leads somewhere else, when the size or time of what it leads to changed, and when
+  it leads to nothing. The path you gave may be a link to a folder; a link to a folder found inside a
+  watched folder is not looked into. A pre-check made before this version on a path that is a link watches
+  only the file the link led to then: make it again with `--force`.
 - `--kind hours --between 08:00-18:00 [--tz Europe/Paris]`: wakes only between those times.
 
 When in doubt it wakes: the first run (for `command` and `files`), a failure, a timeout, too many files, an unknown zone.
-`FILE.state` beside it keeps a fingerprint and a time, never the output or a file name. These
+`FILE.state` beside it keeps a fingerprint and a time, never the output or a file name. The file itself
+holds the command and the paths you gave; only you can read it (a wrapper written by `wrap` too). These
 three cover one case: nothing changed, so there is nothing to say. A job whose reason to speak
 is the model's own judgment (is this worth telling?) cannot be pre-checked this way. Run the
 file in shadow first (above). Not shown on a real harness yet.
@@ -984,10 +1003,11 @@ projects folder. For all of them at once, give that folder with `/*` after it, i
 nothing and says in one line how many project folders it holds (exit 2).
 
 It reads token counts only, from the folders you name (none by default), read-only; helper agents'
-own files only with `--helper-usage`. The page prints the tokens in the days and a day, the split by
+own files only with `--helper-usage`. An answer stored in two files (a resumed session) is one call, on the
+day of the earliest time stored for it, with the counts of its last copy. The page prints the tokens in the days and a day, the split by
 kind (fresh input, written to cache, read from cache, output) with what the cache reads are of the
-tokens and of their cost weighed by list price, by model, sub-agents against the main
-thread, the largest projects and sessions, the days with the most tokens, and up to four counts
+tokens and of their cost weighed by list price (a cache write counts 1.25, and 2 for the part the file says is
+kept for an hour), by model, sub-agents against the main thread, the largest projects and sessions, the days with the most tokens, and up to four counts
 worth a look: a session whose cache was rebuilt 5 or more times; sub-agents at 30% or more of all
 tokens; one session at 25% or more (with 2 sessions or more); calls on a context above 100,000 tokens
 at 50% or more of the main thread's prompt cost (a long context is read again at every call; the page

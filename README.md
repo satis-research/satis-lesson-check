@@ -1,28 +1,31 @@
-# Satis lesson check for Hermes Agent and Claude Code
+# Satis: see where your agent's tokens went, before you cut anything
 
-**See where your Hermes agent's tokens went, on one screen.** One command reads the agent's own
-files and prints the last 14 days: tokens per plan, split by who asked (you typing, agents working
-for agents, scheduled jobs, background calls) over the last 3 days; any agent its plan refuses now,
-with what keeps retrying against a used-up plan (its tasks and its jobs that ran in the last day) and
-how to stop it; and at most three places to cut, such as a pre-check for a scheduled job whose runs
-mostly sent nothing and only read (a replay of your own record, not a promise). No model call, nothing sent, nothing written, no
-plugin; Python 3.11 or later (where a line says `python3.12`, type yours, such as `python3.11`):
+One command reads your agent's own files and prints one page: how many tokens a day went to what you typed, to scheduled jobs and to work the agent started by itself, any agent its plan refuses now, and what could be cut, if anything. No model call, nothing sent, nothing written into the agent, no plugin. Python 3.11 or later, standard library only.
+
+**1. Look at a made-up page first** (needs `uv`; nothing of yours is read):
 
 ```sh
-git clone https://github.com/satis-research/satis-lesson-check
-cd satis-lesson-check
-python3.12 -m satis_counter.where --home ~/.hermes
+uvx --from git+https://github.com/satis-research/satis-lesson-check satis-where --sample
 ```
-With `uv`, no clone: `uvx --from git+https://github.com/satis-research/satis-lesson-check satis-where --home ~/.hermes` (`--sample` instead of `--home` prints a made-up agent's page).
-What the agent itself cost, by day and class: `python3.12 -m satis_counter.cost --dir ~/agent-counter --state-db ~/.hermes/state.db` ([what it counts](counter.md#what-the-agent-itself-cost)).
-- The token page and `cost` need nothing: no key, no model, nothing sent.
-- The nightly review needs the `claude` command, signed in (or `--ask-command`).
-- The check needs your agent's own model.
 
-Claude Code instead of Hermes: `python3.12 -m satis_counter.where --reader claude-code --projects '~/.claude/projects/*'` ([the Claude Code token page](counter.md#where-the-tokens-went-in-claude-code-early)).
+**2. Then your own:**
 
-Job and profile names are printed only with `--with-text`. A sample page, what it reads and every
-option: [Where the tokens went](counter.md#where-the-tokens-went).
+| Your agent | Command |
+|---|---|
+| Hermes Agent | `uvx --from git+https://github.com/satis-research/satis-lesson-check satis-where --home ~/.hermes` |
+| Claude Code | `uvx --from git+https://github.com/satis-research/satis-lesson-check satis-where --reader claude-code --projects '~/.claude/projects/*'` |
+
+Without `uv`: `git clone https://github.com/satis-research/satis-lesson-check`, `cd satis-lesson-check`, then `python3.12 -m satis_counter.where --home ~/.hermes`, or the other options above (where a line says `python3.12`, type yours, such as `python3.11`).
+
+**3. Before you believe it, three things:**
+
+- **What it reads.** The agent's own database, logs and session files on this machine: counts, sizes, times and ids. Job and profile names are printed only with `--with-text`. There is no Satis server: run it with the network off and it prints the same page.
+- **It can be wrong.** The first three cuts this page offered on our own agent were all wrong: one job was about to end, one was useful (it had something to say in half of its latest runs), and one worked in silence, so that a replay of the proposed cut skipped none of its runs. The rules were rebuilt around a replay of your own record, and on our own two agents the page now offers no such cut at all.
+- **Nobody has measured a saving with it yet.** Not us, not a tester. [`proof.md`](proof.md) says what we counted on our own agent and why it proves little.
+
+What every line means, a sample page and every option: [Where the tokens went](counter.md#where-the-tokens-went) and [in Claude Code](counter.md#where-the-tokens-went-in-claude-code-early). To tell us what your Hermes home looks like, add `--share`: it prints a short block of numbers with no name, path or text.
+
+Also here: what the agent itself cost, by day and class ([`satis_counter.cost`](counter.md#what-the-agent-itself-cost); no key, no model); the nightly review of your corrections (it needs the `claude` command, signed in, or `--ask-command`); and the lesson check, a plugin that reminds an agent of a correction before it repeats a mistake ([`check.md`](check.md); it needs your agent's own model).
 
 ## A week in three commands (Hermes Agent)
 
@@ -78,12 +81,8 @@ ways in:
   The lesson file is one you write ([`lesson-format.md`](lesson-format.md)) or one the counter writes from
   Claude Code's sessions: [Counting a second agent](counter.md#counting-a-second-agent-claude-code-early).
 
-**What it never sends.** Nothing goes to us: no Satis server, no telemetry, no account. Its model calls
-go through your own model access ([What it sends where](#what-it-sends-where)); the token page, `saved`
-and the Claude Code hooks make none. To take all of it out: [Removing it](#removing-it).
-**Nothing a model wrote reaches your agent without your yes.** A chat can hold text you never meant
-as a correction, so every lesson the nightly review finds is only *proposed*; you keep or drop each
-(`python3.12 -m satis_lessons review FILE`; `--undo` takes the last batch back: [`SECURITY.md`](SECURITY.md)).
+**What it never sends.** Nothing goes to us: no Satis server, no telemetry, no account. Its model calls go through your own model access ([What it sends where](#what-it-sends-where)); the token page, `saved` and the Claude Code hooks make none. To take all of it out: [Removing it](#removing-it).
+**Nothing a model wrote reaches your agent without your yes.** A chat can hold text you never meant as a correction, so every lesson the nightly review finds is only *proposed*; you keep or drop each (`python3.12 -m satis_lessons review FILE`; `--undo` takes the last batch back: [`SECURITY.md`](SECURITY.md)).
 
 ## Try it in five minutes (watch-only)
 
@@ -256,7 +255,7 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.17"`): move the
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.18"`): move the
   old folder out of `plugins/` (never beside the new one), copy the new one, restart:
   [the commands](updating.md#the-hermes-plugin).
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then

@@ -254,9 +254,9 @@ def wrap(args: argparse.Namespace) -> int:
     log = Path(args.log).expanduser().resolve() if args.log else out.parent / DEFAULT_LOG
     text = wrapper_text(args.job, check, log)
     try:
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
         try:
-            os.fchmod(fd, 0o755)
+            os.fchmod(fd, 0o700)
             os.write(fd, text.encode("utf-8"))
         finally:
             os.close(fd)
@@ -341,9 +341,9 @@ def add_classes(ticks: list[dict[str, Any]], runs: list[dict[str, Any]], home: P
     profile or more than one holds are returned: their silent runs are unseen."""
     profiles, seen = [], set()
     for name, folder, db, _cli in rd.places(home):
-        if os.path.realpath(db) in seen:
-            continue  # the same database reached by two routes is one profile
-        seen.add(os.path.realpath(db))
+        if rd.same_file(db) in seen:
+            continue  # the same database reached by two routes or two names is one profile
+        seen.add(rd.same_file(db))
         p = rd.new_profile(name, folder, db)
         rd.read_jobs(p)
         rd.read_db(p, 0.0, 0.0)  # only which jobs its run sessions are of

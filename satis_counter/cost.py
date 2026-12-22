@@ -101,7 +101,9 @@ CLASS_BY_SOURCE = {
     "oneshot": "oneshot",
 }
 CHATS = "interactive"
-SILENT = {"[SILENT]", "SILENT", "NO_REPLY", "NO REPLY"}
+#: The harness's documented mark, and the words that mean the same only as the whole reply (`silent`).
+SILENT_MARK = "[SILENT]"
+SILENT = {SILENT_MARK, "SILENT", "NO_REPLY", "NO REPLY"}
 #: The database's tasks that are turns of the conversation ("" is the plain turn), for this reader and
 #: the token page's: never an auxiliary call.
 CONVERSATION_TASKS = ("", "voice_chat")
@@ -227,6 +229,25 @@ def own_folder(folder: Path) -> Path:
     return folder
 
 
+def replace_file(tmp: Path, path: Path, text: str, mode: int = 0o600) -> None:
+    """Write one of our files whole, readable by you only: first under the temporary name `tmp`, which then
+    takes the place of `path`. What a stopped run left at that name is removed (the entry itself, never the
+    file a link points to). A write that fails leaves `path` as it was; the OSError is the caller's."""
+    data = text.encode("utf-8")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), mode)
+            out.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 class CostError(ValueError):
     """The record cannot be read as expected; the message says what is missing, never a path's content."""
 
@@ -298,10 +319,15 @@ def log_begins(logs: list[Path]) -> str | None:
 
 
 def silent(text: str | None) -> bool:
+    """Whether a reply is the "nothing to report" mark. `[SILENT]` alone, as the first line or as its own
+    last line (the harness's documented rule); the unbracketed words only when they are the whole reply:
+    at an edge of a longer reply they are not documented, and may be the reply's own words."""
     if text is None:
         return True
+    if text.strip().upper() in SILENT:
+        return True
     lines = [line.strip().upper() for line in text.strip().splitlines() if line.strip()]
-    return text.strip().upper() in SILENT or bool(lines and (lines[0] in SILENT or lines[-1] in SILENT))
+    return bool(lines and SILENT_MARK in (lines[0], lines[-1]))
 
 
 def share(total: int, weights: list[int]) -> list[int]:
@@ -1113,10 +1139,7 @@ def main(argv: list[str] | None = None) -> int:
         ("runs.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)),
         ("coverage.json", json.dumps(coverage, indent=2, sort_keys=True) + "\n"),
     ):
-        tmp = out / (name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, out / name)
+        replace_file(out / (name + ".tmp"), out / name, text)
     if damaged:
         one = len(damaged) == 1
         print(

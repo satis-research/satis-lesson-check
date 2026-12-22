@@ -40,6 +40,10 @@ because a block of lessons in the system prompt is paid again at every call.
   4 went up (median +2%). No difference is claimed.
 - The person hardly spoke to the agent in those 6 days, so corrections cannot show it either.
 - 25 changes were made to scheduled jobs in this record. None was proposed by the add-on.
+- The first three cuts the token page offered on this agent (2026-12-21) were all wrong. One job was about to end, so
+  there was nothing left to save. One was useful: it had something to say in 5 of its last 10 runs. One kept a ledger
+  in silence: the page forecast 346,000 tokens a day, and a replay of the pre-check over 14 days skipped 0 of 14 runs.
+  Since then a cut is offered only with a replay, and the page offers no pre-check here.
 
 ## 4. What we changed because of it
 

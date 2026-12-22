@@ -15,7 +15,8 @@ Facts of the harness this relies on (read in its source, version 0.23.6):
   update skips `session_model_usage` (`persistence/sqlite/conversation/_store/usage.py:158`). The
   queued path never sets it (`persistence/sqlite/conversation/usage.py:31-54`), but a managed
   worker's receipt may (`persistence/sqlite/workers/_receipt.py:81,89`). So a session with no
-  conversation row is read from its `sessions` totals instead.
+  conversation row, or with one whose token columns are all empty, is read from its `sessions` totals
+  instead.
 - Background calls (`record_auxiliary_usage`, same file, line 238) are rows with their own task and
   are not in the `sessions` totals: each is counted once, as its row.
 - `input_tokens` excludes cache reads and cache writes: the harness's prompt is
@@ -67,6 +68,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import os
 import re
 import sqlite3
@@ -178,6 +180,19 @@ def open_ro(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{resolved.as_uri()}{query}", uri=True, timeout=1.0)
 
 
+def same_file(path: Path) -> tuple[Any, ...]:
+    """What is the same for one file reached by two names (a link, a second hard name, another spelling
+    of its folder): its device and inode. Only when the file cannot be looked at, its resolved path."""
+    try:
+        seen = os.stat(path)
+    except (OSError, ValueError):
+        try:
+            return ("path", str(Path(path).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            return ("path", str(path))
+    return ("file", seen.st_dev, seen.st_ino)
+
+
 def places(home: Path) -> list[tuple[str, Path, Path, str]]:
     """The profiles of a Hermes home: (name, folder, database, the profile as the harness's command names
     it: "" the home's own)."""
@@ -198,7 +213,7 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
         "problem": None,
         "rows": [],  # usage rows in the window
         "before": 0,  # tokens of rows in the window that began before it
-        "fallback": 0,  # sessions read from their own totals
+        "fallback": 0,  # sessions in the window read from their own totals
         "no_time": 0,  # rows with no time at all
         "sessions": {},
         "job_of": {},  # session id -> job id, for every session of a scheduled run
@@ -264,7 +279,7 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
             "too_many": cost.too_many(*row[6:10]),
         }
     used = _columns(con, "session_model_usage")
-    talked: set[str] = set()  # sessions with a conversation row, at any time
+    talked: set[str] = set()  # sessions with a conversation row that holds a count, at any time
     if {"session_id", "task", "input_tokens", "output_tokens"} <= used:
         wanted = ("billing_provider", "model", "api_call_count", "input_tokens", "cache_write_tokens")
         wanted += ("cache_read_tokens", "output_tokens", "first_seen", "last_seen")
@@ -274,6 +289,10 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
             if not isinstance(sid, str):
                 continue
             if task in CONVERSATION_TASKS:
+                if all(v is None for v in row[5:9]):
+                    # No count in any column (0 is a count): the row says nothing, and it does not stand
+                    # in for the session's own totals, which are read below.
+                    continue
                 talked.add(sid)
             if cost.too_many(*row[5:9]):
                 p["skipped"]["usage rows"] += 1
@@ -293,7 +312,8 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
         if sid in talked or not sum(s["usage"].values()):
             continue
         # No conversation row: the session's own totals are its conversation (see the module's note).
-        p["fallback"] += 1
+        if s["started"] is not None and start_ts <= s["started"] < end_ts:
+            p["fallback"] += 1  # counted, like its tokens, only inside the page's days
         _keep(p, start_ts, end_ts, s["started"], s["started"], {
             "sid": sid, "task": "", "plan": s["plan"], "model": "", "calls": s["calls"], "usage": s["usage"],
         })  # fmt: skip
@@ -309,7 +329,7 @@ def _keep(
     if t < end_ts and (p.get("latest") is None or t > p["latest"]):
         p["latest"] = t
     if start_ts <= t < end_ts:
-        row["t"] = t
+        row["t"], row["began"] = t, began
         p["rows"].append(row)
         if began is not None and began < start_ts:
             p["before"] += sum(row["usage"].values())
@@ -680,6 +700,24 @@ def read_profile(name: str, folder: Path, db: Path, start_ts: float, end_ts: flo
 
 def tokens(row: dict[str, Any]) -> int:
     return sum(int(row["usage"].get(k) or 0) for k in USAGE)
+
+
+def at_most(part: float, whole: float) -> str:
+    """A share said as "up to": in whole percent, never rounded down."""
+    return f"{math.ceil(100 * part / whole - 1e-9)}%" if whole else "0%"
+
+
+def may_be_older(profiles: list[dict[str, Any]], since: float, until: float) -> tuple[int, int]:
+    """Of the tokens dated in [since, until): those of rows that began before `since` or do not say when
+    they began, and in how many sessions. The record keeps one total a session and model, dated by its last
+    call, so such a row is counted whole and how much of it is older is not known."""
+    old = [
+        (p["number"], r)
+        for p in profiles
+        for r in p["rows"]
+        if since <= r["t"] < until and (r["began"] is None or r["began"] < since)
+    ]
+    return sum(tokens(r) for _n, r in old), len({(n, r["sid"]) for n, r in old})
 
 
 def column(p: dict[str, Any], row: dict[str, Any]) -> str:

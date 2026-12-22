@@ -36,7 +36,7 @@ from typing import Any
 
 from . import cost, where
 from . import where_read as rd
-from .weights import cache_read_weight, family, prompt_factor, weighted
+from .weights import HOUR, cache_read_weight, family, prompt_factor, weighted
 
 #: The four numbers an answer's `usage` records, in the page's order: fresh input, written to the
 #: cache, read from the cache, output.
@@ -65,8 +65,21 @@ OTHER_MODEL = "other model"
 
 
 def _usage(call: dict[str, Any]) -> dict[str, int]:
-    """A call's four counts under Claude Code's key names, as `weights` reads them."""
-    return dict(zip(USAGE, call["usage"], strict=True))
+    """A call's four counts under Claude Code's key names, as `weights` reads them, and of its cache writes
+    those kept for an hour."""
+    return dict(zip(USAGE, call["usage"], strict=True)) | {HOUR: call["hour"]}
+
+
+def _hour(usage: dict[str, Any]) -> int:
+    """The cache-write tokens an answer's `usage` says are kept for an hour; 0 when it does not say it in
+    the one form known (two whole numbers that together are not above the write's own count)."""
+    split = usage.get("cache_creation")
+    if not isinstance(split, dict):
+        return 0
+    five, hour = (split.get(f"ephemeral_{k}_input_tokens") for k in ("5m", "1h"))
+    whole = _number(usage.get(USAGE[1])) or 0
+    known = all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (five, hour))
+    return hour if known and five + hour <= whole else 0
 
 
 def short_id(name: str) -> str:
@@ -138,8 +151,9 @@ def _time(line: dict[str, Any]) -> float | None:
 
 
 def read_file(path: Path) -> dict[str, Any] | None:
-    """One file's answers (id, time of the first line, model and usage of the last that has them,
-    the sidechain mark of the first), its first time and what was not read; None if it cannot be opened."""
+    """One file's answers (id, the earliest time of its lines that have one, model and usage of the last
+    that has them, the sidechain mark of the first), its first time and what was not read; None if it
+    cannot be opened."""
     first: float | None = None
     bad = no_id = 0
     answers: dict[str, dict[str, Any]] = {}
@@ -163,12 +177,20 @@ def read_file(path: Path) -> dict[str, Any] | None:
             answer = answers.setdefault(
                 key, {"id": key, "t": t, "model": None, "usage": {}, "side": line.get("isSidechain") is True}
             )
+            if t is not None and (answer["t"] is None or t < answer["t"]):
+                answer["t"] = t  # a line with no time does not hide one that has a time
             if isinstance(message.get("model"), str):
                 answer["model"] = message["model"]
-            answer["usage"] = message["usage"]
+            if _counted(message["usage"]) or not answer["usage"]:
+                answer["usage"] = message["usage"]  # a last line without a count does not erase one
     except OSError:
         return None
     return {"first": first, "bad": bad, "no_id": no_id, "answers": list(answers.values())}
+
+
+def _counted(usage: dict[str, Any]) -> bool:
+    """Whether an answer's `usage` holds at least one count that can be read."""
+    return any(_number(usage.get(name)) is not None for name in USAGE)
 
 
 def _number(value: Any) -> int | None:
@@ -194,55 +216,70 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> dict[str, 
             below = folder / stem / "subagents"
             helpers += [(n, path) for path in sorted(below.glob("agent-*.jsonl")) if path.is_file()]
     found = {"folders": len(named), "names": [f.name for f in named], "calls": [], "first": {}}
-    found |= {"bad": 0, "no_id": 0, "no_time": 0, "dup": 0, "lacking": 0}
+    found |= {"bad": 0, "closed": 0, "no_id": 0, "no_time": 0, "dup": 0, "lacking": 0}
     found |= {"helper_files": len(helpers), "helpers_not_opened": 0 if args.helper_usage else len(helpers)}
     files = []
     for n, path, stem in sessions:
         data = read_file(path)
         if data is None:
-            found["bad"] += 1
+            found["closed"] += 1
             continue
         files.append(((data["first"] is None, data["first"] or 0.0, stem), n, stem, False, data))
     files.sort(key=lambda item: item[0])
     for n, path in helpers if args.helper_usage else []:
         data = read_file(path)
         if data is None:
-            found["bad"] += 1
+            found["closed"] += 1
             continue
         owner = path.parent.parent.name if path.parent.name == "subagents" else path.stem
         files.append(((), n, owner, True, data))
-    seen: set[str] = set()
-    for _, n, stem, helper, data in files:
+    # One call for each answer id, whatever the number of files that hold it: a resumed session is stored
+    # again in a new file. The call is its first file's (session, helper or not); its time is the earliest
+    # time of any copy; its usage and model are those of the last copy that holds a count. Only then are
+    # the page's days applied, so a copy stored again on a later day does not move the call to that day.
+    calls: dict[str, dict[str, Any]] = {}
+    for at, (_, n, stem, helper, data) in enumerate(files):
         found["bad"] += data["bad"]
         found["no_id"] += data["no_id"]
         found["first"].setdefault((n, stem), data["first"])
-        here: set[str] = set()
-        lacking = False
         for answer in data["answers"]:
-            if answer["id"] in seen:
-                found["dup"] += 1  # a resumed session stored again in a new file
+            call = calls.get(answer["id"])
+            if call is None:
+                first = {"side": helper or answer["side"], "session": (n, stem), "file": at}
+                calls[answer["id"]] = answer | first
                 continue
-            if answer["model"] == NOT_A_MODEL:
-                continue
-            if answer["t"] is None:
-                found["no_time"] += 1
-                continue
-            if not start_ts <= answer["t"] < end_ts:
-                continue
-            numbers = [_number(answer["usage"].get(name)) for name in USAGE]
-            lacking |= None in numbers
-            usage = tuple(value or 0 for value in numbers)
-            model = answer["model"]
-            label = _cut(model, MODEL_CUT) if model and rd.MODEL.fullmatch(model) else OTHER_MODEL
-            # The weights' table name of the raw model name (`weights.family`), never printed: each
-            # call is weighed by its own model's ratios, never a sum across models.
-            found["calls"].append(
-                {"t": answer["t"], "model": label, "family": family(model), "usage": usage}
-                | {"tokens": sum(usage), "side": helper or answer["side"], "session": (n, stem), "project": n}
-            )
-            here.add(answer["id"])
-        seen |= here
-        found["lacking"] += lacking
+            found["dup"] += 1
+            if answer["t"] is not None and (call["t"] is None or answer["t"] < call["t"]):
+                call["t"] = answer["t"]
+            # a copy that was cut inside the answer holds a part of its output: the fuller one is kept
+            output = [_number(copy["usage"].get(USAGE[3])) or 0 for copy in (call, answer)]
+            if _counted(answer["usage"]) and (output[1] >= output[0] or not _counted(call["usage"])):
+                call["usage"] = answer["usage"]
+                call["model"] = answer["model"] if answer["model"] is not None else call["model"]
+    lacking: set[int] = set()  # the files (a call's first) with a call that lacked a count
+    for call in calls.values():
+        if call["model"] == NOT_A_MODEL:
+            continue
+        if call["t"] is None:
+            found["no_time"] += 1
+            continue
+        if not start_ts <= call["t"] < end_ts:
+            continue
+        numbers = [_number(call["usage"].get(name)) for name in USAGE]
+        if None in numbers:
+            lacking.add(call["file"])
+        usage = tuple(value or 0 for value in numbers)
+        model = call["model"]
+        label = _cut(model, MODEL_CUT) if model and rd.MODEL.fullmatch(model) else OTHER_MODEL
+        # The weights' table name of the raw model name (`weights.family`), never printed: each
+        # call is weighed by its own model's ratios, never a sum across models.
+        found["calls"].append(
+            {"t": call["t"], "model": label, "family": family(model), "usage": usage}
+            | {"hour": _hour(call["usage"])}
+            | {"tokens": sum(usage), "side": call["side"], "session": call["session"]}
+            | {"project": call["session"][0]}
+        )
+    found["lacking"] = len(lacking)
     return found
 
 
@@ -310,7 +347,7 @@ class Page:
             if c["side"]:
                 continue
             context = sum(c["usage"][:3])
-            kinds = dict(zip(USAGE[:3], c["usage"][:3], strict=True))  # the prompt's kinds only
+            kinds = _usage(c) | {USAGE[3]: 0}  # the prompt's kinds only
             prompt = weighted(kinds, c.get("family"), one_call=True)
             weight += prompt
             whole += weighted(_usage(c), c.get("family"), one_call=True)
@@ -346,16 +383,19 @@ class Page:
         if f["helpers_not_opened"]:
             read += f"; {_n(f['helpers_not_opened'], 'helper file')} not opened"
         out += where.wrapped(read + ".", "", "  ")
-        if not f["calls"]:
-            out.append("Nothing to count: no model call in these days in the folders read.")
-            return out + (self.rest() if self.args.all else [])
-        if f["bad"] or f["no_id"] or f["no_time"] or f["lacking"]:
+        unread = f["bad"] or f["closed"] or f["no_id"] or f["no_time"]
+        if unread or f["lacking"]:
+            closed = f"{_n(f['closed'], 'file')} that could not be opened, " if f["closed"] else ""
             out += where.wrapped(
-                f"Not read: {_n(f['bad'], 'line')} not JSON, {_n(f['no_id'], 'answer')} with no id, "
-                f"{f['no_time']:,} with no time; {_n(f['lacking'], 'file')} lacked a count (as 0).",
+                f"Not read: {closed}{_n(f['bad'], 'line')} not JSON, {_n(f['no_id'], 'answer line')} with no "
+                f"id, {f['no_time']:,} with no time; {_n(f['lacking'], 'file')} lacked a count (as 0).",
                 "",
                 "  ",
             )
+        if not f["calls"]:
+            where_ = "in what could be read of the folders" if unread else "in the folders read"
+            out.append(f"Nothing to count: no model call in these days {where_}.")
+            return out + (self.rest() if self.args.all else [])
         out += ["", *self.tokens(), "", *self.largest(), "", *self.worth()]
         if self.args.all:
             out += self.rest()

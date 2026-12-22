@@ -85,6 +85,9 @@ GATE_MIN_RUNS, GATE_SHARE = 10, 0.8
 #: share or less said nothing, such a job is no cut: its work may have started. Both numbers are chosen
 #: (from one real job), not measured.
 LATE_MIN_RUNS, LATE_SHARE = 4, 0.5
+#: From this share on, the page says how much of its last CUT_DAYS days may be older (`rd.may_be_older`).
+#: Chosen, not measured: under it the sentence would change no reading.
+OLDER_SHARE = 0.1
 #: At most this many jobs that spoke lately are named after the cuts (`--json` lists every one).
 SPOKE = 2
 CUTS = 3
@@ -225,12 +228,9 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list
         places.append((db.parent.name or "state.db", db.parent, db, None, None))
     profiles, seen, twice = [], set(), 0
     for name, folder, db, cli, home in places:
-        try:
-            key = db.resolve()
-        except (OSError, RuntimeError):
-            key = db
+        key = rd.same_file(db)
         if key in seen:
-            twice += 1  # the same database reached by two routes is read once
+            twice += 1  # the same database reached by two routes or two names is read once
             continue
         seen.add(key)
         profiles.append(rd.read_profile(name, folder, db, start_ts, end_ts))
@@ -244,6 +244,12 @@ def _resolved(path: Path) -> Path:
         return path.resolve()
     except (OSError, RuntimeError):
         return path
+
+
+def linked_profiles(found: rd.Found) -> int:
+    """How many of the profiles counted are reached in their home by a link to a folder outside it."""
+    named = [p for p in found.read if p.get("home") is not None and p["cli"]]
+    return sum(not _resolved(p["folder"]).is_relative_to(p["home"]) for p in named)
 
 
 def read_boards(
@@ -297,6 +303,13 @@ def recent(w: dict[str, Any]) -> tuple[float, float, float]:
     are quiet, so every "a day" figure came out low."""
     since = max(w["start_ts"], w["now"] - CUT_DAYS * 86400)
     return since, w["now"], max(w["now"] - since, 0) / 86400
+
+
+def lately(w: dict[str, Any]) -> str:
+    """The days `recent` counts over, in the page's words: "last 3 days", and on a page of fewer days
+    those ("last 2 days", "last day"): such a page has no third day to speak of."""
+    n = min(CUT_DAYS, w["days"])
+    return f"last {n} days" if n != 1 else "last day"
 
 
 def calendar_days(w: dict[str, Any]) -> int:
@@ -503,6 +516,9 @@ def _cuts(
             "replay_long": longer,
             "rate": rate,
             "model": None,
+            "model_from": None,
+            # said a run (the job does not run daily): what a quiet run of the replay cost
+            "a_run": None if said_rate is not None else replay["tokens"] / replay["only_read"],
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
         }
     # The largest share of the home's cost first, as the heading says; ties by weighed tokens, then tokens.
@@ -524,8 +540,8 @@ def _cuts(
     ]
     routine = [(a_day, j) for a_day, j in routine if a_day >= floor]
     # A job about to end is no trade either: it is named as not offered, and the next largest is looked at.
-    while (trade := largest_routine(routine, w)) is not None and ends_soon(found, trade[2]):
-        gone = trade[2]
+    while (trade := largest_routine(routine, w)) is not None and ends_soon(found, trade[3]):
+        gone = trade[3]
         refuse(gone, "ends_soon", ends_said(found, gone), None)
         routine = [(a_day, j) for a_day, j in routine if j is not gone]
     for given, met in ((spoke, talking), (acted, acting)):
@@ -533,10 +549,13 @@ def _cuts(
             met.sort(key=lambda item: (-item[0], item[1]["job"]["id"]))
             given.extend(item for _tokens, item in met)
     if trade is not None:
-        takes, a_day, j = trade
+        takes, a_day, a_run, j = trade
         models = collections.Counter(f.get("model") for f in j["runs"] if since <= f["t"] < until)
         models.pop(None, None)
+        # The model a run's own line names is the one it ran on. The job's setting says only what the job
+        # is set to now: its runs may have been on another, so the page says it as that (`model_said`).
         model = models.most_common(1)[0][0] if models else j.get("model")
+        model_from = "run" if models else "setting" if model else None
         ask = asking(found, [j["profile"]])
         # A trade worded per run has no figure a day (None), so no share either.
         takes_weighted = spent_weighted[(id(j["profile"]), j["id"])] / days if a_day is not None else None
@@ -557,31 +576,50 @@ def _cuts(
             "replay_long": None,
             "rate": None,
             "model": model,
+            "model_from": model_from,
+            "a_run": a_run,
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
             "takes": takes,  # the page's words for it, a day or a run
         }
         said = dates_said(found, j, trade=True)
         text = (
             f"A trade, not a saving: {found_job(found, j)}, the largest routine job, {takes}"
-            f"{f' on {model}' if model else ''}. {cost_said(part)}{f'{said} ' if said else ''}"
-            f"A smaller model would cost less a run, at the risk of worse work: your call. "
+            f"{model_said(items[id(j)])}. {cost_said(part)}{f'{said} ' if said else ''}"
+            f"{SMALLER_UNKNOWN if model_from == 'setting' else SMALLER} "
             f"To try it, {lower(ask)} to run this job on a smaller model."
         )
         out.append((None, text, j))
     return [(items[id(j)], text) for _save, text, j in out]
 
 
+#: A trade's sentence on price. The second: the model is known only from the job's setting, so what its
+#: runs cost against any other model is not promised.
+SMALLER = "A smaller model would cost less a run, at the risk of worse work: your call."
+SMALLER_UNKNOWN = (
+    "Which model its runs used is not recorded, so the page does not say what another would cost: your call."
+)
+
+
+def model_said(item: dict[str, Any]) -> str:
+    """After what a trade takes: the model its runs were on, when a run's own line gave it; the model the
+    job is set to now, said as that, when only the jobs file names one; else nothing."""
+    if not item["model"]:
+        return ""
+    return f", set to {item['model']} now" if item["model_from"] == "setting" else f" on {item['model']}"
+
+
 def largest_routine(
     routine: list[tuple[float, dict[str, Any]]], w: dict[str, Any]
-) -> tuple[str, float | None, dict[str, Any]] | None:
+) -> tuple[str, float | None, float | None, dict[str, Any]] | None:
     """The trade among these jobs (tokens a day, job): the page's words for what it takes, its tokens a day
-    (None when it is worded per run) and the job. The largest that runs daily; when none does, the one
+    (None when it is worded per run), its tokens a run (None when it is worded per day) and the job. The
+    largest that runs daily; when none does, the one
     that takes the most a run."""
     since, until, days = recent(w)
     every_day = [(a_day, j) for a_day, j in routine if daily(j, w)]
     if every_day:
         a_day, j = max(every_day, key=lambda item: (item[0], item[1]["id"]))
-        return f"takes {short(a_day)} tokens a day (last {CUT_DAYS} days)", a_day, j
+        return f"takes {short(a_day)} tokens a day ({lately(w)})", a_day, None, j
     per_run = []
     for a_day, j in routine:
         r = sum(1 for f in j["runs"] if since <= f["t"] < until)
@@ -591,10 +629,10 @@ def largest_routine(
         return None
     a_run, r, j = max(per_run, key=lambda item: (item[0], item[2]["id"]))
     takes = (
-        f"takes about {short(a_run)} tokens a run ({r:,} run{'s' * (r != 1)} in the last {CUT_DAYS} "
-        f"days, {j['count']:,} in these {w['days']} days)"
+        f"takes about {short(a_run)} tokens a run ({r:,} run{'s' * (r != 1)} in the {lately(w)}, "
+        f"{j['count']:,} in these {w['days']} days)"
     )
-    return takes, None, j
+    return takes, None, a_run, j
 
 
 def shadow_tally(found: rd.Found, j: dict[str, Any]) -> dict[str, Any] | str | None:
@@ -1262,15 +1300,31 @@ class Page:
                 ]
             )
         out = [
-            f"Tokens a day by plan over the last {CUT_DAYS} days, and who asked for them (M = million, "
+            f"Tokens a day by plan over the {lately(self.w)}, and who asked for them (M = million, "
             "k = thousand):"
         ]
         if day := self.latest_day():
-            out.append(f"  No model call in the last {CUT_DAYS} days: latest call {day}; try --to {day}.")
+            out.append(f"  No model call in the {lately(self.w)}: latest call {day}; try --to {day}.")
         else:
             out += table(
                 ["plan", "a day", "share", *(HEADS[c] for c in rd.COLUMNS), f"all {self.w['days']} days"],
                 body,
+            )
+            older, sessions = rd.may_be_older(f.read, since, until)
+            if older and older >= OLDER_SHARE * total_late:
+                out += wrapped(
+                    f"Up to {rd.at_most(older, total_late)} of these tokens may be older than the "
+                    f"{lately(self.w)}: {sessions:,} session{'s' * (sessions != 1)} began before that, or "
+                    "with no start recorded, and the agent's record keeps one total for a session, dated by "
+                    "its last call.",
+                    "  ",
+                    "  ",
+                )
+        if n := linked_profiles(f):
+            # The harness runs such a profile as one of the home's, so leaving it out would hide its tokens.
+            out.append(
+                f"  {n} of its profiles {'is' if n == 1 else 'are'} a link to a folder outside this home; "
+                f"counted, as the agent runs {'it' if n == 1 else 'them'}."
             )
         if f.plan_label.aliased:
             out.append("  Plan 1, 2, ...: a recorded name that could be private; --with-text prints it.")
@@ -1306,7 +1360,7 @@ class Page:
                 if day
                 else "  No cut is offered. Looked at:"
                 if acted
-                else f"  Nothing to cut was found in the last {CUT_DAYS} days."
+                else f"  Nothing to cut was found in the {lately(self.w)}."
             )
             if not (day or acted or spoke or self.named or self.args.all):
                 out += wrapped(NONE_MET, "  ", "    ")
@@ -1390,6 +1444,11 @@ class Page:
     @property
     def recent(self) -> tuple[float, float, float]:
         return recent(self.w)
+
+    def daily_said(self) -> str:
+        """The rule of `daily` in the page's words, with the days this page has."""
+        n = min(DAILY_DAYS, calendar_days(self.w))
+        return f"at least {n} of the {lately(self.w)}" if self.w["days"] > 1 else "the last day"
 
     def latest_day(self) -> date | None:
         """When no model call of the agents read falls in the last CUT_DAYS days: the day of the latest
@@ -1507,12 +1566,19 @@ class Page:
         for rank, item in enumerate(items[:CUTS], start=1):
             j = item["job"]
             cut = {"rank": rank, "kind": item["kind"], "job": j["id"][:8], "agent": j["profile"]["number"]}
+            # A cut the page words "a run" has no figure a day here either, and no share of a day: its
+            # number is in `saves_a_run` or `takes_a_run`, the one the page prints.
+            a_run, saving = item["a_run"], item["saves_a_day"] is not None
             for key in ("saves_a_day", "takes_a_day", "saves_weighted_a_day", "takes_weighted_a_day"):
-                cut[key] = None if item[key] is None else round(item[key])
-            cut["share_of_cost"] = None if item["share_of_cost"] is None else round(item["share_of_cost"], 4)
+                cut[key] = None if item[key] is None or a_run is not None else round(item[key])
+            part = None if a_run is not None else item["share_of_cost"]
+            cut["share_of_cost"] = None if part is None else round(part, 4)
+            cut["saves_a_run"] = round(a_run) if a_run is not None and saving else None
+            cut["takes_a_run"] = round(a_run) if a_run is not None and not saving else None
             cut |= {k: item[k] for k in CUT_COUNTS} | {"names_dates": item["names_dates"]}
+            cut["model_from"] = item["model_from"]
             cut |= {k: quiet.as_json(item[k]) for k in ("replay", "replay_long")}
-            rate = item["rate"]
+            rate = item["rate"] if a_run is None else None
             cut["a_day_from"] = None if rate is None else rate["a_day_from"]
             for key in ("replay_a_day", "recent_a_day"):
                 cut[key] = None if rate is None else round(rate[key])
@@ -1538,8 +1604,11 @@ class Page:
             "totals": {
                 "tokens": round(f.total),
                 "cache_read": round(f.cached),
+                "may_be_older": rd.may_be_older(f.read, w["start_ts"], w["end_ts"])[0],
+                f"may_be_older_{CUT_DAYS}_days": rd.may_be_older(f.read, *recent(w)[:2])[0],
                 "agents_read": len(f.read),
                 "agents_not_read": len(f.bad),
+                "linked_profiles": linked_profiles(f),
             },
             "by_kind": by_kind,
             "agents": agents_out,
@@ -1767,8 +1836,7 @@ class Page:
             "Runs: the runs that reached the model (the harness writes no line for a tick its pre-check "
             "skipped). Failed: the harness recorded an error; never counted as sent nothing. Not listed: "
             "the job is no longer in the jobs file. A day: over the days from the job's first run in these "
-            f"days to their end, for live jobs that ran on at least {DAILY_DAYS} of the last {CUT_DAYS} "
-            "days only.",
+            f"days to their end, for live jobs that ran on {self.daily_said()} only.",
             "  ",
             "  ",
         )
@@ -1791,7 +1859,7 @@ class Page:
         return wrapped(
             f"Background reviews{who} (after a chat the agent rereads it to save memories and skills): "
             f"{short(whole)} tokens in these days, {short(late / days) if days > 0 else '-'} a day in the "
-            f"last {CUT_DAYS} days. The setting {REVIEW_SETTING} in the agent's config.yaml turns them "
+            f"{lately(self.w)}. The setting {REVIEW_SETTING} in the agent's config.yaml turns them "
             "off: a trade, not a cut. Off: automatic memory and skill saving after a chat stops (/refine "
             "still runs a review when you ask).",
             "",
@@ -2169,10 +2237,7 @@ def main(argv: list[str] | None = None) -> int:
                 path = out / "where.json"
             else:
                 path = out / f"where-{w['end'].isoformat()}{'-all' if args.all else ''}.txt"
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(page, encoding="utf-8")
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
+            cost.replace_file(path.with_suffix(".tmp"), path, page)
         except OSError as error:
             print(f"satis_counter.where: the page could not be written into --dir ({type(error).__name__})",
                   file=sys.stderr)  # fmt: skip
