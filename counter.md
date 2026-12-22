@@ -341,7 +341,9 @@ It finds the job in the home's profiles as the token page does, brings the cost 
 from that job's profile (so the days before the change are in it), and appends one line to
 `changes.jsonl` in the counter's folder. When the job is one of the token page's cuts, `from` is
 `satis` and the line keeps what the page forecast ("saves N a day"); any other job is `elsewhere`
-with no forecast; `--from` says otherwise either way. The page is the one you read: give `--to` as
+with no forecast; `--from` says otherwise either way. No forecast is kept beside a change it was not
+made for: one you say is `--from elsewhere`, or another kind of change than the page's cut (a new
+schedule where the page proposed a pre-check). The page is the one you read: give `--to` as
 you gave it to `where`; without it, the latest of the pages ending on the change day and the 6 days
 before it that names the job as a cut. A job you stopped is read as running until the day you
 give, so the page that named it still gives the forecast. A folder whose cost record was made from
@@ -364,8 +366,8 @@ several jobs is refused with their count. Then, after `satis_counter.cost` has r
 
 ```sh
 PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.saved \
-  --dir /full/path/to/agent-counter [--home ~/.hermes] [--before-days 14] [--until YYYY-MM-DD] \
-  [--check-log FILE] [--lessons-file FILE] [--place-sections 1] [--with-text] [--json] [--write]
+  --dir /full/path/to/agent-counter [--home ~/.hermes] [--before-days 14] [--whole-before] \
+  [--until YYYY-MM-DD] [--check-log FILE] [--lessons-file FILE] [--place-sections 1] [--with-text] [--json] [--write]
 ```
 
 For a job whose first change carries the page's forecast, one line sets it beside what was
@@ -374,11 +376,12 @@ day before (with fewer than 3 days after: too few to compare). Two numbers side 
 The line compares cost-weighted tokens when the forecast carries them (a line `note` writes now),
 else tokens (an older line), and says which. For a job that did not run every day the page forecast
 a saving a run: the line then sets it beside what the after days saved in all and how many runs they
-had, by the same rules.
+had, by the same rules. A forecast recorded beside a change it was not made for (one from elsewhere,
+or another kind of change than the page's cut) is not compared, and one line says so.
 
 Beside each day's tokens and saving, the page gives the same cost-weighted: each token weighed by
-its list-price ratio to fresh input (cache read 0.1, cache write 1.25, output 5), the same for every
-model; not your bill. A change that cuts cache reads saves many tokens but little cost; one that
+its list-price ratio to fresh input (cache read 0.1, cache write 1.25, output 5; a cache read at its
+model's own ratio where the price page lists one, as on the token page below); not your bill. A change that cuts cache reads saves many tokens but little cost; one that
 stops cold cache writes saves more cost than its tokens say. `--json` and `--write` keep every
 earlier key and add the cost-weighted ones (`weighted`, `weighted_median`, `saved_weighted`).
 
@@ -402,7 +405,13 @@ Without `--until` it stops the day before the record's last day, which the night
 a part of a day. The day of a change is in neither window; a second change on the same job is credited together with
 the first from its day on, never split. A job's before days start at its first day in the cost
 record (a job made halfway through the record did not run 0 times before it existed); with fewer
-than 3 of them the job is listed as "too few days before" and is in no sum. It counts the days below every before day apart: a day inside the before
+than 3 of them the job is listed as "too few days before" and is in no sum. The before days stop at a
+change of schedule the record shows: two days in a row (of those with a run) with more than twice, or
+fewer than half, the runs a day of the 3 days nearest the change (their median) and all days before
+them are left out, and the page says how many. This is not looked for when the job did not run on each of those 3 days, and
+`--whole-before` counts every before day. With `--home`, a job that is paused or finished there now,
+with no change noted `stopped`, gets one line saying that its days without a run since then read as
+saved. It counts the days below every before day apart: a day inside the before
 days' spread is not told from an ordinary day. The sums are split by where the changes came from
 (`satis`, `elsewhere`, or `both` when a job's changes in force include both). The last lines set the
 add-on's own use on the days credited to Satis against the saving, in three parts. The nightly
@@ -426,7 +435,10 @@ known, and names the parts left out under "no file given, none counted" or "left
 
 What it does not say: that the change caused the drop (a job's work varies from day to day, and
 nothing was held back to compare), money (tokens only; a model change shows as tokens), or that the
-work stayed as good. Jobs are `j1`, `j2`, ... unless you add `--with-text`. `--write` keeps
+work stayed as good. The schedule rule looks at runs a day only; a job that kept its schedule and
+changed its work is not seen. The factor of two is our choice, from one real case. The schedule rule
+passes over days with no run, so a job that was paused and came back at the same rate keeps its pause
+in the before days. Jobs are `j1`, `j2`, ... unless you add `--with-text`. `--write` keeps
 `saved/days.jsonl`, one line per job and day after a change, each with the job's name (your own, so
 the file is readable by you only).
 
@@ -444,7 +456,7 @@ PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_co
 folder whose name starts with a dot, such as the harness's folder of deleted profiles, is not a
 profile). In each: the database `state.db`, opened read-only, for the tokens; `cron/usage_audit.jsonl`
 (one line for each run of a scheduled job) and `cron/jobs.json` (which jobs are live, and which have
-a pre-check) for the jobs; and `logs/agent.log*` only for the calls a plan refused. Of the home: the
+a pre-check, and the dates in their instructions, found by their shape) for the jobs; and `logs/agent.log*` only for the calls a plan refused. Of the home: the
 task board `kanban.db` (one for the whole home, shared by every profile; a `kanban.db` in a
 profile's folder is read too), opened read-only, its table `task_runs` only: which task was started,
 for which profile, when, and whether the plan turned the start away. Never a task's title, summary
@@ -494,7 +506,11 @@ screen (about 50 lines) of 100 characters:
    3 days; the largest share of the cost first. The page
    cannot know which kind of job it is: where only the model can tell (it searches and judges
    itself), a pre-check cannot help, and the line says so: run the job less often, or name the
-   sources it should read. A job that
+   sources it should read. A job that ended at least 4 runs in the last 3 days and said something in
+   more than half of them is not offered: its work may have started, so one line after the cuts names
+   it instead (at most two such jobs). When a cut's job has dates in its instructions, the cut says so,
+   and whether the latest is past, within 14 days or later. A rule that already says when to stay
+   silent is the pre-check, and a job that ends within days cannot be measured. A job that
    ran on fewer than 2 of those days is not given "a day": its saving is said per run, with how many
    runs and on how many days. Then the live job that takes the most tokens a day now (one that runs
    daily; not one named above, not one that mostly fails), as a trade with no saving figure: what it
@@ -507,12 +523,17 @@ screen (about 50 lines) of 100 characters:
 4. Four words, and a pointer to `--all`.
 
 **A share of the home's cost.** Every token counts alike in a token count, but they are not priced
-alike: a cache read lists at about a tenth of a fresh input token, a cache write at 1.25 times,
+alike: a cache read lists at a tenth of a fresh input token or less, a cache write at 1.25 times,
 output at about 5 times. So each cut also says what part of the home's cost a day it is, over the
 same 3 days, and the cuts are ranked by it; tokens stay where they were. One line under the cuts says
 what the weights are: "Cost shares weigh each token by its list-price ratio to fresh input (cache
-read 0.1, cache write 1.25, output 5), the same for every model. A share of cost, not your bill."
-For money, write a price file and pass `--prices FILE` to the weekly receipt.
+read 0.1, cache write 1.25, output 5). A share of cost, not your bill." A cache read is weighed by its
+model's own ratio where the provider's price page
+(https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-21) lists one: 0.025 or 0.05
+on the models named in `satis_counter/weights.py`. The line then says so: "cache read 0.1, or 0.05
+on the models whose price page lists that". A model not in that list is weighed at 0.1. On the
+Claude Code page, a claude-haiku-5-5 call with a prompt over 100,000 tokens is weighed 5 times, as
+it is priced. For money, write a price file and pass `--prices FILE` to the weekly receipt.
 
 `--all` adds: each agent and what was read for it (rows that began before the window, lines that
 did not read, refused calls in the log), and the task board (read, with its starts and refused
@@ -522,7 +543,8 @@ not of the harness's shape only with `--with-text`), and the refused starts of a
 not an agent read here; tokens by agent, by session source and by "on its own" task, how much
 was read from the cache, and what the cache reads are of the tokens and of their cost; every job that ran, live first, then paused, finished and one-off, with its
 runs, the runs that said nothing or failed, and "a day" only for a live job that ran daily (the
-runs with no stored reply are one line under the table; with `--with-text` the job names are listed
+runs with no stored reply are one line under the table; a run whose per-fire line does not say
+whether it was silent is counted there too, never as "said nothing" or "said something"; with `--with-text` the job names are listed
 under it); the background reviews' tokens in the window and a day in the last 3 days, with the
 setting that turns them off (`auxiliary.background_review.enabled` in the agent's `config.yaml`) and
 what that costs: automatic memory and skill saving after a chat stops; with `--since DAY`, each job
@@ -537,7 +559,8 @@ job is `job` and the first 8 characters of its id (in a sentence: "a job of agen
 and a profile is `agent 1`, `agent 2`, numbered by tokens, largest first. A job whose name the
 harness made from the start of its prompt prints its id even with `--with-text`. A task id of the
 harness's shape (`t_` and 8 hex digits) is printed; another only with `--with-text`. No path,
-session title, task title, prompt or reply is ever printed; a model name only as the harness's
+session title, task title, prompt or reply is ever printed (of the dates in a job's instructions, only
+the latest, and only with `--with-text`); a model name only as the harness's
 per-fire file records the model a job ran on.
 Nothing is written unless you give `--dir FOLDER`: then the page, as printed, also goes to
 `FOLDER/where/where-<day>.txt` (readable by you only).
@@ -551,7 +574,9 @@ now. A record under a day old is kept as it is, so two runs in a row compare wit
 **What it does not know.** How large your plan's window is, and how it weighs cached tokens; what a
 job looks at, and whether the work would hold after a cut; a refusal the harness got past at once
 (another key, a fallback). The weekly receipt counts from the log and this page from the database,
-so their totals can differ. A row of the database counts on the day of its last call. An agent whose
+so their totals can differ. The page does not see a job that another job will pause, and it does not
+understand what the dates in a job's instructions mean: it only says they are there. Half of four runs
+is our choice, from one real job. A row of the database counts on the day of its last call. An agent whose
 task-board starts were refused but that has no log is not under "Refused now" (see `--all`).
 
 A sample, on made-up data (three profiles, one whose database cannot be read, and a task board):
@@ -584,6 +609,7 @@ Refused now: agent 1 on plan plan-a: 12 refused calls in the last 24 hours, late
     and nothing restarts them by itself):
     hermes kanban unblock t_0a0a0a01 t_0a0a0a02 t_0a0a0a03
     hermes cron resume e6e6e6e6e6e6
+(The last 24 hours and "ago" on this page are counted up to the end of 2026-12-10, the --to day.)
 Not read: agent 3. The reasons are under --all.
 
 Tokens a day by plan over the last 3 days, and who asked for them (M = million, k = thousand):
@@ -595,25 +621,27 @@ Tokens a day by plan over the last 3 days, and who asked for them (M = million, 
   Handed on: work one agent handed to another (the task board, helpers). On its own: work an agent
   started by itself (reviews, titles, summaries, this add-on's check).
 
-What could be cut, from the last 3 days (tokens a day):
+What could be cut, from the last 3 days (tokens a day; largest share of cost first, a trade last):
   1. Saves 600k a day (last 3 days). About 42% of this home's cost a day. A job of agent 1 (id
-     a1a1a1a1) said nothing in 36 of 36 runs in the last 3 days. Once agent 1's plan resets, ask it
-     to add a pre-check to this job so it wakes the model only when there is something to say. If
-     only the model can tell (it searches and judges itself), a pre-check cannot help: run the job
-     less often, or name the sources it should read.
+     a1a1a1a1) said nothing in 36 of 36 runs in the last 3 days (44 of 48 in these 10 days). Once
+     agent 1's plan resets, ask it to add a pre-check to this job so it wakes the model only when
+     there is something to say. If only the model can tell (it searches and judges itself), a
+     pre-check cannot help: run the job less often, or name the sources it should read.
      Try it in shadow first (it stops no run). A pre-check is a script whose last printed line is
      {"wakeAgent": false} to skip a run; python3.12 -m satis_counter.shadow starter writes one for
      you. With yours in place of YOUR_CHECK.py:
        python3.12 -m satis_counter.shadow wrap --job a1a1a1a1a1a1 --check YOUR_CHECK.py
   2. Saves 100k a day (last 3 days). About 7% of this home's cost a day. A job of agent 1 (id
-     b3b3b3b3) said nothing in 3 of 3 runs in the last 3 days. Its pre-check lets these runs
-     through: once agent 1's plan resets, ask it to tighten it.
+     b3b3b3b3) said nothing in 3 of 3 runs in the last 3 days (11 of 12 in these 10 days). Its
+     pre-check lets these runs through: once agent 1's plan resets, ask it to tighten it.
   3. A trade, not a saving: a job of agent 1 (id f2f2f2f2), the largest routine job, takes 120k
      tokens a day (last 3 days) on large-model-1. About 8% of this home's cost a day. A smaller
      model would cost less a run, at the risk of worse work: your call. To try it, once agent 1's
      plan resets, ask it to run this job on a smaller model.
+  Agent 1, 2, ...: the profiles of this home; --with-text prints their names.
+  To hand a cut to your agent: add --ask 1 (or 2, 3) to this command; it prints a message to paste.
   Cost shares weigh each token by its list-price ratio to fresh input (cache read 0.1, cache write
-  1.25, output 5), the same for every model. A share of cost, not your bill.
+  1.25, output 5). A share of cost, not your bill.
 
 Tokens: the pieces of text a model reads and writes; a plan counts them against its limits.
 Plan: the provider account an agent's calls are billed to, as the agent records it.
@@ -627,6 +655,74 @@ A sample on two made-up agents: [`sample-where.txt`](sample-where.txt), or `pyth
 for the job: `saved note --job <short id> --what gate` ([the command](#what-a-change-to-a-scheduled-job-saved-early)).
 A week later `saved` sets the days after the change beside the days before it.
 
+### Handing a cut to your agent (`--ask`)
+
+`--ask N` on the token page's command prints only a message, from cut N of the page (1 is the first), for
+you to paste to your own agent. It asks the agent to do the week for that cut: write the pre-check, run
+it in shadow, show you the report, switch it on only after your yes, record the cut, and send you the
+`saved` page seven days later. Before any of it the agent is asked two things: whether the job ends or is
+paused within 14 days (then stop: nothing could be measured), and whether the job's own instructions
+already say when to stay silent (then that rule is the pre-check). When the page saw dates in those
+instructions, the message's reason says so. For a job that already has a pre-check
+it asks for a tighter one, the same way; for one whose pre-check runs in shadow now, only for what is
+left: the report, your yes, the record and the page. For the trade it asks for the job's last three results first, then on your yes for the smaller model,
+the record and the page. The message goes to standard output, so it can be piped to a clipboard; one line
+before it, on standard error, says which agent it is for.
+
+The page itself still writes nothing, sends nothing and calls no model: it prints text, and you decide
+whether to send it. Once you send it, your agent's own model reads it: the counts and the job's full id,
+which the agent already holds. Job and profile names are in it only with `--with-text`. It does not go
+with `--json`, `--all`, `--dir` or `--reader claude-code`.
+
+Nobody outside the project has used it yet, and nobody has shown that an agent carries it out well. Read
+it before you send it. On the made-up agents, `python3.12 -m satis_counter.where --sample --ask 1` prints:
+
+```
+Please make one change to a scheduled job for me, over about a week, in the five steps below.
+Run the commands below in the folder of the add-on, satis-lesson-check (the one that holds
+satis_counter).
+
+The job: 8e41d06c5a2f
+Why: on my token page of 2026-12-01 to 2026-12-10, it said nothing in 33 of the 36 runs that ended
+in the last 3 days (55 of 60 in these 10 days).
+
+First, tell me: does this job end, or does anything pause it, in the next 14 days? If so, say when
+and stop here: a cut on a job that is about to stop cannot be measured.
+
+Then read the job's own instructions. If they already name when it should stay silent (dates,
+hours, a condition you can check without a model), the pre-check is that rule: write it as the
+script of step 1 and tell me which rule you used. Only if there is none, write a check of the kind
+step 1 describes.
+
+Step 1: Write a pre-check for this job: a script that decides without a model whether there is
+anything for the job to look at. Save it in ~/.hermes/scripts: Hermes runs a job's script from
+there and nowhere else. Its last printed line is {"wakeAgent": false} to skip a run and
+{"wakeAgent": true} otherwise. If only you (the model) can tell whether there is something to say,
+stop here, tell me so, and suggest how often the job should run instead.
+
+Step 2: Do not switch it on. Put it in shadow: run this, with the path of your script in place of
+YOUR_CHECK.py,
+  python3.12 -m satis_counter.shadow wrap --job 8e41d06c5a2f --check YOUR_CHECK.py
+Copy the wrapper file it prints into ~/.hermes/scripts and set the job's script to that file's
+name. In shadow every run still happens. After the next run, check that the shadow log it named
+holds a line; if not, set the job back as it was and tell me.
+
+Step 3: When the report command that wrap printed says it has seen enough (20 runs, 3 of them runs
+that said something), send me what it prints, as printed, and ask me whether to switch the
+pre-check on. Check it once a day until then.
+
+Step 4: Only after my yes: set the job's script to the pre-check's own file name in place of the
+wrapper's, then run
+  python3.12 -m satis_counter.saved note --home ~/.hermes --dir ~/agent-counter --job 8e41d06c --what gate
+
+Step 5: Seven days after that, run
+  python3.12 -m satis_counter.saved --home ~/.hermes --dir ~/agent-counter
+and send me the page as printed.
+
+Schedule steps 3 and 5 yourself, so I do not have to remember them. Change nothing else about the
+job, and tell me if any step fails instead of working around it.
+```
+
 ### A pre-check in shadow (early)
 
 Before a pre-check stops runs, you can check it does not stop the ones that say something. In
@@ -634,34 +730,42 @@ shadow, a wrapper runs your pre-check at every tick, writes down what it would h
 the model anyway: it stops no run. Past runs cannot be replayed, so the record builds from now on. With your own job id, pre-check and folder in place of these made-up ones:
 
 ```sh
-python3.12 -m satis_counter.shadow wrap --job 8e41d06c2b5a --check ~/prechecks/digest.py --out ~/prechecks/satis_shadow_digest.py
-python3.12 -m satis_counter.shadow report --log ~/prechecks/satis_shadow.jsonl --audit ~/.hermes/cron/usage_audit.jsonl
+python3.12 -m satis_counter.shadow wrap --job 8e41d06c2b5a --check ~/prechecks/digest.py
+mkdir -p ~/.hermes/scripts && cp ~/agent-counter/shadow/satis_shadow_8e41d06c.py ~/.hermes/scripts/
+python3.12 -m satis_counter.shadow report --log ~/agent-counter/shadow/satis_shadow.jsonl --audit ~/.hermes/cron/usage_audit.jsonl
 ```
 
-The wrapper's file must be named `satis_shadow_<name>.py`: that is how the token page tells it from a
-pre-check. Without `--out`, `wrap` writes the wrapper, and its log beside it, into `shadow/` in the
-counter's folder (`--dir`, default `~/agent-counter`), which stays when you remove the add-on folder.
-Set the job's script to its full path to start (`wrap` prints it), and back to stop. Each tick adds one line
+With `uv` and no clone, `satis-shadow` is the same command: `uvx --from git+https://github.com/satis-research/satis-lesson-check satis-shadow wrap ...` (also `report` and `starter`).
+
+`wrap` writes the wrapper, and its log beside it, into `shadow/` in the counter's folder (`--dir`,
+default `~/agent-counter`), which stays when you remove the add-on folder; `--out` names another file.
+Its name must be `satis_shadow_<name>.py`: that is how the token page tells it from a pre-check.
+**Hermes runs a job's script only from the `scripts` folder of the job's own profile** and refuses any other
+path (a link that leads out of it too), so copy the wrapper there: `~/.hermes/scripts/`, or
+`~/.hermes/profiles/NAME/scripts/` for a job of a named profile. Then set the job's script to the file's
+name to start (`wrap` prints both), and back to stop. The log stays where it was. Each tick adds one line
 to the shadow log: `ts`, `job`, `would_wake`, `reason`, `ms`. Never the pre-check's output, a name
-or a path. The report sets each tick against the run that followed it and gives a fixed verdict:
-under 20 ticks paired with a run, or under 3 runs that said something, it is too early to say; if it
-would have silenced any run that said something, do not switch it on; otherwise it is safe on that
-record, and you point the job's script at your pre-check instead of the wrapper. The token page
+or a path. The report sets each tick against the run that followed it. The report needs 20 runs, 3 of
+them runs that said something; until then it says about how many more days at the job's own rate. A run
+that said something and would have been silenced ends the wait at once: do not switch it on. With enough
+runs and none of those it is safe on that record, and you copy your pre-check into the same folder and
+set the job's script to its file name instead of the wrapper's. The token page
 takes `--shadow-log` to show the same verdict under its cuts. Before the first tick the report says
-"no tick yet: set the job's script to the wrapper first"; ticks that span under a day are "within one
+"no tick yet: the wrapper has not run", and what to check; ticks that span under a day are "within one
 day".
 
 Not shown on a real harness yet.
 
 **The numbers as JSON.** `--json` prints one object instead of the page (`--dir` also writes
 `where/where.json`, not the `.txt`). Top keys: `schema` (`satis.where/1`), `from`, `to`, `days`,
-`totals`, `by_kind`, `agents`, `jobs`, `refused`, `cuts`.
+`totals`, `by_kind`, `agents`, `jobs`, `refused`, `cuts`, `spoke_lately`.
 - `totals`: `tokens`, `cache_read`, `agents_read`, `agents_not_read`.
 - `by_kind`, one per plan: `plan`, `you_typing`, `agents_for_agents`, `scheduled`, `background`, `total`.
-- `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback`, `fire_file`, `jobs_file`, `refused_24h`, `refused_in_log`.
+- `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback`, `fire_file`, `fire_lines_without_outcome` (runs in these days whose per-fire line does not say whether the run was silent), `jobs_file`, `refused_24h`, `refused_in_log`.
 - `jobs`: `job`, `agent`, `status`, `pre_check`, `runs`, `said_nothing`, `said_something`, `failed`, `no_reply_stored`, `tokens`, `silent_tokens`, `days`.
 - `refused`: `agent`, `plan`, `calls_24h`, `last_seconds_ago`, `refused_now`, `only_failed`, `jobs` (`job`, `runs`, `failed`).
-- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `model`. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same 3 days, from 0 to 1, to 4 places; each is null where its token figure is.
+- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `said_nothing_all_days`, `runs_ended_all_days`, `model`, `names_dates` (`null`, `"past"`, `"soon"` or `"later"`; with `--with-text` also `latest_date`). The `_all_days` pair counts the page's days, the pair before it the last 3. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same 3 days, from 0 to 1, to 4 places; each is null where its token figure is.
+- `spoke_lately`, every job not offered because it spoke lately: `job`, `agent`, `quiet`, `told` (the page's days), `recent_quiet`, `recent_told` (the last 3).
 
 Names (`name`) only with `--with-text`, absent otherwise. Ids are the page's short ids; agents are the
 page's numbers; token counts are whole numbers. Within `satis.where/1` keys are only added. A key renamed or removed makes `satis.where/2`.
@@ -789,9 +893,11 @@ It reads token counts only, from the folders you name (none by default), read-on
 own files only with `--helper-usage`. The page prints the tokens in the days and a day, the split by
 kind (fresh input, written to cache, read from cache, output) with what the cache reads are of the
 tokens and of their cost weighed by list price, by model, sub-agents against the main
-thread, the largest projects and sessions, the days with the most tokens, and up to three counts worth
-a look: a session whose cache was rebuilt 5 or more times; sub-agents at 30% or more of all tokens; one
-session at 25% or more (with 2 sessions or more). "Cache rebuilt" is a call that wrote more to the cache
+thread, the largest projects and sessions, the days with the most tokens, and up to four counts
+worth a look: a session whose cache was rebuilt 5 or more times; sub-agents at 30% or more of all
+tokens; one session at 25% or more (with 2 sessions or more); calls on a context above 100,000 tokens
+at 50% or more of the main thread's prompt cost (a long context is read again at every call; the page
+counts it and does not say what a shorter one would save). "Cache rebuilt" is a call that wrote more to the cache
 than it read from it: the prompt paid again in full. Projects and sessions are short hashes of their
 names; `--with-text` prints the folder's name and the session's id instead. `--all` adds every project,
 the 20 largest sessions, every day and the rules.

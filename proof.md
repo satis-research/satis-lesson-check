@@ -23,8 +23,11 @@ tester's agent is on this page yet; the table at the end is where theirs go.
 | **all** | **0.21 to 0.36 million** | **3.2% to 5.6%** | |
 
 Weighted by list price means each token counts by its list-price ratio to a fresh input token
-(cache read 0.1, cache write 1.25, output 5), as the token page's cost shares do: a share of
-cost, not a bill. Only the lessons are priced so far; the other rows are tokens.
+(cache read 0.1, cache write 1.25, output 5): a share of cost, not a bill. The figures here were
+weighed so. The token page's cost shares now weigh a cache read by its model's own ratio where the
+provider's price page (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-21)
+lists one (0.025 or 0.05, on the models named in `satis_counter/weights.py`); a model not in that
+list is weighed at 0.1. Only the lessons are priced so far; the other rows are tokens.
 
 Tool calls waited 78 seconds a day in all for the check. We had expected under 2%. It is more,
 because a block of lessons in the system prompt is paid again at every call.

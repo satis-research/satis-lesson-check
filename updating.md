@@ -38,10 +38,17 @@ Copying over the old folder would leave behind files a newer version deleted, an
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.15"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.16"`).
 
 What changed, newest first:
 
+- **From before 0.1.16** (the Hermes plugin; the Claude Code plugin is 0.1.14 with it): nothing
+  changes in what the plugin does. The version marks the release in which the token page and
+  `saved` weigh a cache read by its model's own list-price ratio where the provider's price page
+  lists one (0.025 or 0.05; 0.1 for any other model), so a cost share can differ from the one an
+  earlier folder printed ([`counter.md`](counter.md#where-the-tokens-went)). `saved note` now
+  writes `"weights": 2` on its line; `saved` says once under a job when its note's forecast was
+  weighed by the earlier rule. Lines already in your changes file are not changed.
 - **From before 0.1.15** (the Hermes plugin; the Claude Code plugin is 0.1.13 because it shares
   the same lesson code): `dry_run.py` exits 0 whenever it prints its report (CHECKED, `gate_skip`
   or `no_lessons`), and 2 when the lesson file is missing, cannot be read or is not
@@ -115,6 +122,8 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.14:** nothing changes in what the Claude Code hooks do; the version follows
+  the Hermes plugin's 0.1.16 (the token page's cost shares weigh a cache read by its model).
 - **From before 0.1.13:** nothing changes in what the Claude Code hooks do; the version follows
   the Hermes plugin's 0.1.15, whose lesson code it shares (a lesson counted again with the same
   text is merged into the one still proposed, with a `proposed_again` count).

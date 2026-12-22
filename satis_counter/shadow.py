@@ -6,12 +6,16 @@
 
 `wrap` writes a small wrapper (`satis_shadow_<name>.py`, standard library only; by default
 `<dir>/shadow/satis_shadow_<first 8 of the id>.py`, in the counter's folder, `~/agent-counter`, with its
-log beside it). Set as the job's
-script, it runs the person's pre-check at every tick, appends one line to the shadow log (`ts`, `job`,
+log beside it). Copied into the
+`scripts` folder of the job's own profile (Hermes runs a job's script from nowhere else) and set as the
+job's script, it runs the person's pre-check at every tick, appends one line to the shadow log (`ts`, `job`,
 `would_wake`, `reason`, `ms`: never the pre-check's output, a name or a path) and always wakes the
 model: it stops no run. `report` sets those verdicts against what the runs did, from the harness's
 per-fire file (`cron/usage_audit.jsonl`), and says whether the pre-check would have silenced a run
 that said something. Past runs cannot be replayed, so the proof runs forward from the first tick.
+The report needs 20 runs, 3 of them runs that said something; until then it says about how many more
+days at the job's own rate. A run that said something and would have been silenced ends the wait at
+once: do not switch it on.
 It calls no model and uses no network. No path, name or text of a run is printed.
 """
 
@@ -33,6 +37,7 @@ import argparse
 import bisect
 import collections
 import json
+import math
 import os
 import re
 import shlex
@@ -41,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import cost, starter
+from . import cost, started, starter
 from . import where_read as rd
 
 PROG = "satis_counter.shadow"
@@ -55,6 +60,8 @@ REASONS = ("ok", "error", "timeout", "no_verdict")
 PAIR = 1800
 #: The fixed rule: at least this many ticks, and this many paired runs that said something.
 MIN_TICKS, MIN_SAID = 20, 3
+#: Above this many more days, the report adds that the job is slow to prove in shadow.
+SLOW_DAYS = 14
 WIDTH = 100
 
 #: The wrapper. `__JOB__`, `__CHECK__` and `__LOG__` are replaced by `repr()` of the values. It must
@@ -102,7 +109,11 @@ def run():
     clock = time.monotonic()
     reason, wake = "error", True
     try:
-        command = [sys.executable, CHECK] if CHECK.endswith(".py") else [CHECK]
+        command = [CHECK]
+        if CHECK.endswith(".py"):
+            command = [sys.executable, CHECK]
+        elif CHECK.endswith((".sh", ".bash")):
+            command = ["bash", CHECK]  # as Hermes runs it: no execute bit needed
         try:
             child = subprocess.Popen(
                 command,
@@ -162,10 +173,27 @@ finally:
 WRITTEN = (
     "The shadow wrapper for job {job} is written. At every tick it runs your pre-check, writes down\n"
     "what it would have done and wakes the model anyway: it stops no run.\n"
-    "To start, set the job's script to the wrapper's full path (ask your agent to); to stop, set it back.\n"
-    "  {wrapper}\n"
+    "{start}"
     "Later, with the job's cron/usage_audit.jsonl in place of AUDIT_FILE:\n"
-    "  python3.12 -m satis_counter.shadow report --log {log} --audit AUDIT_FILE --job {full}\n"
+    "  {report}\n"
+)
+
+
+#: Hermes refuses a job's script that lies outside the `scripts` folder of the job's own profile (read in
+#: its documentation of scheduled jobs, 2026-12-21), so the wrapper has to be copied there: this
+#: command writes nothing in a Hermes home.
+START_COPY = (
+    "Hermes runs a job's script only from the scripts folder of the job's own profile. To start, copy\n"
+    "the wrapper there and set the job's script to {name}\n"
+    "(ask your agent to); to stop, set it back.\n"
+    "  mkdir -p ~/.hermes/scripts && cp {wrapper} ~/.hermes/scripts/\n"
+    "For a job of a named profile the folder is ~/.hermes/profiles/NAME/scripts instead.\n"
+)
+#: When `--out` already put it in a folder of that name.
+START_THERE = (
+    "To start, set the job's script to {name} (ask your agent to); to stop, set it back. Hermes runs it\n"
+    "only from the scripts folder of the job's own profile.\n"
+    "  {wrapper}\n"
 )
 
 
@@ -220,9 +248,14 @@ def wrap(args: argparse.Namespace) -> int:
         raise ShadowError(f"the wrapper could not be written ({type(error).__name__})") from None
     # the log is the person's own file, printed on their own screen as the command they will run
     # the wrapper's own path too: the person gave it, and it goes to their own terminal only
+    wrapper = shlex.quote(str(out))
+    later = f"report --log {shlex.quote(str(log))} --audit AUDIT_FILE --job {args.job}"
+    start = START_THERE if out.parent.name == "scripts" else START_COPY
     print(
         WRITTEN.format(
-            job=args.job[:8], wrapper=shlex.quote(str(out)), log=shlex.quote(str(log)), full=args.job
+            job=args.job[:8],
+            start=start.format(name=out.name, wrapper=wrapper),
+            report=started.command("shadow", later),
         ),
         end="",
     )
@@ -288,7 +321,8 @@ def read_audit(path: Path) -> tuple[list[dict[str, Any]], int]:
 
 def tally(ticks: list[dict[str, Any]], runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Ticks set against runs, per job: a tick takes the earliest run of its job that starts at or after
-    it, within PAIR seconds and before the job's next tick. The counts, over all the ticks given."""
+    it, within PAIR seconds and before the job's next tick. The counts, over all the ticks given;
+    `days_to_go` is the number of days the verdict names, None when it names none."""
     t: dict[str, Any] = dict.fromkeys(
         (
             "ticks", "paired", "skipped", "said", "said_skipped", "quiet", "quiet_skipped", "failed",
@@ -340,21 +374,69 @@ def tally(ticks: list[dict[str, Any]], runs: list[dict[str, Any]]) -> dict[str, 
     t["last"] = max(stamps) if stamps else None
     t["days"] = max((t["last"] - t["first"]) / 86400, 1.0) if stamps else 1.0
     t["tokens_a_day"] = spent / t["days"]
+    t["days_to_go"] = days_to_go(t)
     return t
 
 
+def _too_early(t: dict[str, Any]) -> bool:
+    return t["said_skipped"] == 0 and (t["paired"] < MIN_TICKS or t["said"] < MIN_SAID)
+
+
+def _full_day(t: dict[str, Any]) -> bool:
+    return t["first"] is not None and t["last"] - t["first"] >= 86400
+
+
+def days_to_go(t: dict[str, Any]) -> int | None:
+    """About how many more days until the report can answer, at the job's own rate so far; None when it
+    has answered already, or has no rate yet (under a day of ticks, or no run that said something)."""
+    if not _too_early(t) or not _full_day(t) or t["said"] == 0:
+        return None
+    # n ticks have n - 1 gaps between them: the last tick stands for a gap too. Without it a daily job's
+    # first two ticks, one day apart, would read as two runs a day.
+    days = (t["last"] - t["first"]) / 86400 * t["ticks"] / (t["ticks"] - 1)
+    runs = max(MIN_TICKS - t["paired"], 0) * days / t["paired"]
+    spoken = max(MIN_SAID - t["said"], 0) * days / t["said"]
+    return math.ceil(round(max(runs, spoken), 6))
+
+
+def _how_long(t: dict[str, Any]) -> str:
+    d = t["days_to_go"]
+    if d is not None:
+        text = f"At this job's rate so far, about {_n(d, 'more day')}."
+        if d > SLOW_DAYS:
+            text += (
+                " That is more than two weeks: a job that runs or speaks this rarely is slow to prove "
+                "in shadow."
+            )
+        return text
+    if t["paired"] >= MIN_TICKS and t["said"] == 0 and _full_day(t):
+        return (
+            "No run has said anything yet, so there is nothing to test the pre-check against. If this job "
+            "never speaks, a pre-check cannot be shown safe here: run it less often instead."
+        )
+    return "Too soon to say how long: run this again tomorrow."
+
+
 def verdict(t: dict[str, Any]) -> str:
-    """The fixed rule: too early, do not switch it on, or safe on this record."""
-    if t["paired"] < MIN_TICKS or t["said"] < MIN_SAID:
-        return f"too early to say (need {MIN_TICKS} ticks and {MIN_SAID} runs that said something)"
+    """The fixed rule: do not switch it on (one miss is enough), too early, or safe on this record."""
     k = t["said_skipped"]
     if k > 0:
         what = "1 run" if k == 1 else f"{k:,} runs"
         return f"do not switch it on: it would have silenced {what} that said something"
+    if _too_early(t):
+        # A count that is already enough is not printed as "48 of 20".
+        paired, said = t["paired"], t["said"]
+        runs = f"{paired:,} of {MIN_TICKS} runs seen"
+        if paired > MIN_TICKS:
+            runs = f"{paired:,} runs seen ({MIN_TICKS} needed)"
+        spoken = f"{said:,} of {MIN_SAID} that said something"
+        if said > MIN_SAID:
+            spoken = f"{said:,} that said something ({MIN_SAID} needed)"
+        return f"too early to say: {runs}, {spoken}. {_how_long(t)}"
     return (
         f"safe on this record: it would have skipped {t['skipped']:,} of {t['paired']:,} runs and none "
-        f"of the {t['said']:,} that said something. To switch it on, point the job's script at your "
-        "pre-check instead of the wrapper."
+        f"of the {t['said']:,} that said something. To switch it on, copy your pre-check into the "
+        "same scripts folder and set the job's script to its file name instead of the wrapper's."
     )
 
 
@@ -437,7 +519,10 @@ def report(args: argparse.Namespace) -> int:
         raise ShadowError("--days takes a whole number from 1 to 3660")
     log = Path(args.log).expanduser()
     if not log.exists() and not log.is_symlink():
-        raise ShadowError("no tick yet: set the job's script to the wrapper first")
+        raise ShadowError(
+            "no tick yet: the wrapper has not run. Copy it into the scripts folder of the job's own profile, "
+            "set the job's script to its file name, and wait for the job's next run"
+        )
     try:
         ticks, bad_ticks = read_log(log)
     except (OSError, UnicodeDecodeError):

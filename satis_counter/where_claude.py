@@ -17,7 +17,7 @@ or an answer without what it needs, is counted and left out, never an error.
 
 The page: the tokens in the days asked and a day, the split by kind of token, by model, main thread
 against sub-agents, the largest projects and sessions (short ids: a hash of the name), the days with
-the most tokens and up to three counts "worth a look". `--with-text` prints the folder's name and the
+the most tokens and up to four counts "worth a look". `--with-text` prints the folder's name and the
 session's id instead of the hashes; `--all` adds the rest.
 """
 
@@ -37,7 +37,7 @@ from typing import Any
 
 from . import cost, where
 from . import where_read as rd
-from .weights import weighted
+from .weights import cache_read_weight, family, prompt_factor, weighted
 
 #: The four numbers an answer's `usage` records, in the page's order: fresh input, written to the
 #: cache, read from the cache, output.
@@ -49,6 +49,11 @@ NOT_A_MODEL = "<synthetic>"
 REBUILDS = 5
 SUB_SHARE = 0.30
 ONE_SESSION = 0.25
+#: Long context: a main-thread call whose context (fresh input + written to cache + read from cache) is
+#: above LONG_CONTEXT tokens; the rule holds when such calls are LONG_SHARE or more of the main thread's
+#: prompt weighed by list price (`weights`). A count only: it says nothing of what a shorter one saves.
+LONG_CONTEXT = 100_000
+LONG_SHARE = 0.50
 PROJECTS_SHOWN = 5
 SESSIONS_SHOWN = 5
 DAYS_SHOWN = 3
@@ -58,6 +63,11 @@ SESSIONS_ALL = 20
 NAME_CUT = 40
 MODEL_CUT = 30
 OTHER_MODEL = "other model"
+
+
+def _usage(call: dict[str, Any]) -> dict[str, int]:
+    """A call's four counts under Claude Code's key names, as `weights` reads them."""
+    return dict(zip(USAGE, call["usage"], strict=True))
 
 
 def short_id(name: str) -> str:
@@ -223,9 +233,11 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> dict[str, 
             usage = tuple(value or 0 for value in numbers)
             model = answer["model"]
             label = _cut(model, MODEL_CUT) if model and rd.MODEL.fullmatch(model) else OTHER_MODEL
+            # The weights' table name of the raw model name (`weights.family`), never printed: each
+            # call is weighed by its own model's ratios, never a sum across models.
             found["calls"].append(
-                {"t": answer["t"], "model": label, "usage": usage, "tokens": sum(usage)}
-                | {"side": helper or answer["side"], "session": (n, stem), "project": n}
+                {"t": answer["t"], "model": label, "family": family(model), "usage": usage}
+                | {"tokens": sum(usage), "side": helper or answer["side"], "session": (n, stem), "project": n}
             )
             here.add(answer["id"])
         seen |= here
@@ -242,7 +254,12 @@ class Page:
         calls = found["calls"]
         self.total = sum(c["tokens"] for c in calls)
         self.kinds = [sum(c["usage"][i] for c in calls) for i in range(4)]
-        self.weighted = weighted(dict(zip(USAGE, self.kinds, strict=True)))
+        # Each call weighed by its own model (`weights`), then summed; the cache reads the same way.
+        self.weighted = sum(weighted(_usage(c), c.get("family"), one_call=True) for c in calls)
+        self.read_weighted = sum(
+            c["usage"][2] * cache_read_weight(c.get("family")) * prompt_factor(_usage(c), c.get("family"))
+            for c in calls
+        )
         self.sub = sum(c["tokens"] for c in calls if c["side"])
         self.models = collections.Counter[str]()
         self.days = collections.Counter[str]()
@@ -258,6 +275,7 @@ class Page:
         self.sessions = sorted(self.by_session, key=lambda s: (-self.by_session[s], short_id(s[1])))
         self.projects = sorted(self.by_project, key=lambda p: (-self.by_project[p], short_id(self.name(p))))
         self.rebuilds = self._rebuilds()
+        self.long = self._long()
 
     def name(self, project: int) -> str:
         return self.f["names"][project]
@@ -279,6 +297,40 @@ class Page:
             calls.sort(key=lambda c: c["t"])
             out[session] = sum(c["usage"][1] > c["usage"][2] for c in calls[1:])
         return out
+
+    def _long(self) -> dict[str, Any]:
+        """The main thread's calls on a context above LONG_CONTEXT: their share of the main thread's
+        prompt weight and of its context tokens, the sessions with one, and the largest context."""
+        weight = long_weight = tokens = long_tokens = whole = 0.0
+        sessions: set[tuple[int, str]] = set()
+        largest: tuple[int, str] | None = None
+        size = 0
+        for c in self.f["calls"]:
+            if c["side"]:
+                continue
+            context = sum(c["usage"][:3])
+            kinds = dict(zip(USAGE[:3], c["usage"][:3], strict=True))  # the prompt's kinds only
+            prompt = weighted(kinds, c.get("family"), one_call=True)
+            weight += prompt
+            whole += weighted(_usage(c), c.get("family"), one_call=True)
+            tokens += context
+            if context > LONG_CONTEXT:
+                long_weight += prompt
+                long_tokens += context
+                sessions.add(c["session"])
+            # the largest single context; on a tie, the session whose short id sorts first
+            if largest is None or (-context, short_id(c["session"][1])) < (-size, short_id(largest[1])):
+                largest, size = c["session"], context
+        return {
+            "w": long_weight / weight if weight else 0.0,
+            "t": long_tokens / tokens if tokens else 0.0,
+            "weight": (long_weight, weight),
+            "tokens": (long_tokens, tokens),
+            "prompt": (weight, whole),
+            "sessions": len(sessions),
+            "largest": largest,
+            "size": size,
+        }
 
     # --- the lines
 
@@ -320,7 +372,7 @@ class Page:
             [kind, where.short(n), where.pct(n, total)] for kind, n in zip(KINDS, self.kinds, strict=True)
         ]
         out += where.table(["", "", "share"], body)[1:]
-        out += where.cache_cost_line(self.kinds[2], total, self.weighted)
+        out += where.cache_cost_line(self.kinds[2], total, self.weighted, self.read_weighted)
         models = sorted(self.models, key=lambda m: (-self.models[m], m))
         parts = [f"{m} {where.short(self.models[m])} ({where.pct(self.models[m], total)})" for m in models]
         if len(models) > MODELS_SHOWN:
@@ -329,13 +381,13 @@ class Page:
             parts = [*parts[:MODELS_SHOWN], f"{others} {where.short(rest)} ({where.pct(rest, total)})"]
         out += where.wrapped("By model: " + ", ".join(parts) + ".", "", "  ")
         main = total - self.sub
-        text = (
-            f"Sub-agents: {where.short(self.sub)} ({where.pct(self.sub, total)}); "
-            f"the main thread: {where.short(main)} ({where.pct(main, total)})."
-        )
+        sub, most = f"{where.short(self.sub)} ({where.pct(self.sub, total)})", ""
         if f["helpers_not_opened"]:
-            left = _n(f["helpers_not_opened"], "helper file")
-            text += f" Sub-agents too low: {left} not opened (--helper-usage)."
+            # What was not opened is not zero: the sub-agents' figure is a floor, the main thread's
+            # share a ceiling.
+            left = f"{_n(f['helpers_not_opened'], 'helper file')} not opened (--helper-usage)"
+            sub, most = f"at least {sub}, {left}" if self.sub else f"not counted, {left}", "at most "
+        text = f"Sub-agents: {sub}; the main thread: {where.short(main)} ({most}{where.pct(main, total)})."
         return out + where.wrapped(text, "", "  ")
 
     def project_table(self, projects: list[int]) -> list[str]:
@@ -400,6 +452,15 @@ class Page:
                 f"One session took {where.pct(self.by_session[top], self.total)} of all tokens: "
                 f"session {self.session(top)} (project {self.project(top[0])})."
             )
+        long = self.long
+        if long["w"] >= LONG_SHARE and long["largest"] is not None:
+            out.append(
+                f"Long context: calls on a context above {where.short(LONG_CONTEXT)} were "
+                f"{where.pct(*long['weight'])} of the main thread's prompt cost "
+                f"({where.pct(*long['tokens'])} of its prompt tokens), in {_n(long['sessions'], 'session')} "
+                f"(largest: session {self.session(long['largest'])}, {where.short(long['size'])}). "
+                f"The main thread's prompt was {where.pct(*long['prompt'])} of its cost."
+            )
         return out
 
     def worth(self) -> list[str]:
@@ -408,7 +469,7 @@ class Page:
         for i, sentence in enumerate(held, start=1):
             out += where.wrapped(sentence, f"  {i}. ", "     ")
         if not held:
-            out.append("  Nothing here met the three rules (--all says what they are).")
+            out.append("  Nothing here met the four rules (--all says what they are).")
         return out
 
     def rest(self) -> list[str]:
@@ -443,6 +504,16 @@ class Page:
                     f"with 2 sessions or more. Its share: {where.pct(self.by_session[top], total)}, "
                     f"of {_n(len(self.sessions), 'session')}.",
                     "  3. ",
+                    "     ",
+                ),
+                *where.wrapped(
+                    "Long context: the main thread's calls on a context (fresh input + written to cache "
+                    f"+ read from cache) above {LONG_CONTEXT:,} tokens; their share of the main thread's "
+                    f"prompt weighed by list price, {LONG_SHARE:.0%} or more. Every call reads its whole "
+                    "context again. A new session, or Claude Code's own compact command, starts from a "
+                    "smaller one; whether the work holds from a smaller context is not measured here. "
+                    f"Their share: {where.pct(*self.long['weight']) if self.long['weight'][1] else '0%'}.",
+                    "  4. ",
                     "     ",
                 ),
             ]

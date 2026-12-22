@@ -68,7 +68,8 @@ echo '{"lessons_file": "/your/folder/lessons.jsonl"}' | claude plugin configure 
 ```
 
 **The third command is needed: the install asks for nothing.** It only prints that the options are
-not set, and until the lesson file is set the plugin does nothing. (The install's own message
+not set ("userConfig options not yet set (1 required)" is expected: the third command sets it), and
+until the lesson file is set the plugin does nothing. (The install's own message
 names two other ways: `/plugin configure satis-lessons@satis` inside Claude Code, or
 `--config lessons_file=/your/folder/lessons.jsonl` on the install line. The third command above
 is the one that was tried.) The three values, all full paths:

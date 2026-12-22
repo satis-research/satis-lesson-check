@@ -3,7 +3,8 @@
 Every reader here returns counts and ids. Text is read in two places only, and never kept: a
 scheduled run's last reply (when the harness keeps no per-fire file), tested in memory for the
 "nothing to report" mark; and a job's prompt in `cron/jobs.json`, compared with its name so that a
-name the harness made from the prompt is not taken for a name.
+name the harness made from the prompt is not taken for a name, and scanned for dates (`where_dates`),
+of which only the latest is kept.
 
 Facts of the harness this relies on (read in its source, version 0.23.6):
 
@@ -37,7 +38,11 @@ Facts of the harness this relies on (read in its source, version 0.23.6):
   plan (a log that starts mid-call still counts that call once). On a real home each refused call
   was three lines.
 - The per-fire file `cron/usage_audit.jsonl` (`cron/scheduler.py`, `_FireAudit`): one line a fire
-  that reached the agent, time in UTC, with the model the fire ran on (`model`, line 2428).
+  that reached the agent, time in UTC, with the model the fire ran on (`model`, line 2428). Two keys
+  have a second name, from one person's words about their own file (no such file was seen): the time is
+  read from `timestamp` when `ts` is absent, the model from `model_used` when `model` is absent. A line
+  without `response_silent` does not say whether the run was silent: unless it holds an error, its
+  outcome is "no reply stored", never "said nothing" and never "said something".
 - `cron/jobs.json`: a job without a name is named from the first 50 characters of its prompt
   (`cron/jobs.py:1858-1864`); the prompt is the key `prompt`. A job is paused by its exact id
   (`hermes cron pause <job id>`: `hermes_cli/subcommands/cron.py:204-205`, `hermes_cli/cron.py:1030`,
@@ -66,8 +71,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from . import cost
-from .weights import weighted
+from . import cost, where_dates
+from .weights import cache_read_weight, weighted
 
 USAGE = ("input", "cache_write", "cache_read", "output")
 #: Session sources (`sessions.source`). `cron`: a scheduled run (`cron/scheduler.py`, platform="cron").
@@ -164,6 +169,7 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
         "job_of": {},  # session id -> job id, for every session of a scheduled run
         "runs": {},  # job id -> {root session id: start time}, runs started in the window
         "fires": None,  # per-fire rows from the harness's file; None without that file
+        "fires_unsaid": 0,  # of those, the fires whose line does not say whether the run was silent
         "replies": {},  # root session id -> "said nothing" / "said something" / "no reply stored"
         "jobs": None,
         "skipped": collections.Counter(),
@@ -339,7 +345,8 @@ def read_replies(p: dict[str, Any]) -> None:
 
 
 def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
-    """`cron/usage_audit.jsonl`: the fires in the window. Lines that do not read are skipped and counted."""
+    """`cron/usage_audit.jsonl`: the fires in the window. Lines that do not read are skipped and counted;
+    a line without `response_silent` is kept, its outcome unknown unless it failed (`fires_unsaid`)."""
     path = p["folder"] / "cron" / "usage_audit.jsonl"
     if not path.is_file():
         return
@@ -354,11 +361,13 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
             continue
         try:
             row = json.loads(line)
-            t = datetime.fromisoformat(row["ts"].replace("Z", "+00:00")).timestamp()
+            stamp = row["ts"] if "ts" in row else row["timestamp"]
+            t = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
             job, total, error = row["job_id"], row.get("total_tokens"), row.get("error")
-            silent = row.get("response_silent", False)
-            model = row.get("model")
-            ok = isinstance(job, str) and job and isinstance(silent, bool)
+            says = "response_silent" in row
+            silent = row["response_silent"] if says else None
+            model = row["model"] if "model" in row else row.get("model_used")
+            ok = isinstance(job, str) and job and (not says or isinstance(silent, bool))
             ok = ok and (total is None or (isinstance(total, int) and not isinstance(total, bool)))
             if not ok or not (error is None or isinstance(error, str)):
                 raise TypeError
@@ -367,7 +376,13 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
             continue
         first = t if first is None else min(first, t)
         if start_ts <= t < end_ts:
-            outcome = "failed" if error is not None else "said nothing" if silent else "said something"
+            if error is not None:
+                outcome = "failed"
+            elif not says:
+                outcome = "no reply stored"
+                p["fires_unsaid"] += 1
+            else:
+                outcome = "said nothing" if silent else "said something"
             model = model if isinstance(model, str) and MODEL.fullmatch(model) else None
             # The file holds a run's total only: its weighted tokens are not known here (None).
             fires.append(
@@ -377,8 +392,9 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
     p["fires_from"] = first
 
 
-def read_jobs(p: dict[str, Any]) -> None:
-    """`cron/jobs.json`: per job id its state, whether it has a pre-check, and a name only if it has one."""
+def read_jobs(p: dict[str, Any], last_day: date | None = None) -> None:
+    """`cron/jobs.json`: per job id its state, whether it has a pre-check, a name only if it has one, and
+    the latest date its prompt names, read against the page's `last_day` (not looked for without it)."""
     path = p["folder"] / "cron" / "jobs.json"
     if not path.is_file():
         return
@@ -424,6 +440,9 @@ def read_jobs(p: dict[str, Any]) -> None:
             "name": own_name(job),
             "model": job["model"]
             if isinstance(job.get("model"), str) and MODEL.fullmatch(job["model"])
+            else None,
+            "latest_date": where_dates.latest(job["prompt"], last_day)
+            if last_day is not None and isinstance(job.get("prompt"), str)
             else None,
         }
     p["jobs"] = jobs
@@ -575,7 +594,7 @@ def read_profile(name: str, folder: Path, db: Path, start_ts: float, end_ts: flo
     read_db(p, start_ts, end_ts)
     if p["problem"] is None:
         read_fires(p, start_ts, end_ts)
-        read_jobs(p)
+        read_jobs(p, local_day(end_ts - 1))
         if p["fires"] is None:
             read_replies(p)
     return p
@@ -612,8 +631,12 @@ class Found:
         for number, p in enumerate(ok + bad, start=1):
             p["number"] = number
         self.total = sum(p["tokens"] for p in ok)
-        self.weighted = sum(weighted(r["usage"]) for p in ok for r in p["rows"])
+        # Each row weighed by its own model (a row is a session's sum: no long-prompt step).
+        self.weighted = sum(weighted(r["usage"], r.get("model")) for p in ok for r in p["rows"])
         self.cached = sum(int(r["usage"]["cache_read"]) for p in ok for r in p["rows"])
+        self.cached_weighted = sum(
+            int(r["usage"]["cache_read"]) * cache_read_weight(r.get("model")) for p in ok for r in p["rows"]
+        )
         self.plans: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
         for p in ok:
             for r in p["rows"]:
@@ -632,8 +655,8 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
         if job is not None:
             by_job[job] += tokens(r)
             by_root[p["root_of"][r["sid"]]] += tokens(r)
-            weighted_job[job] += weighted(r["usage"])
-            weighted_root[p["root_of"][r["sid"]]] += weighted(r["usage"])
+            weighted_job[job] += weighted(r["usage"], r.get("model"))
+            weighted_root[p["root_of"][r["sid"]]] += weighted(r["usage"], r.get("model"))
     if p["fires"] is not None:
         fires: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
         for f in p["fires"]:
@@ -672,6 +695,7 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
                 "shadow": bool(info and info["shadow"]),
                 "name": info["name"] if info else None,
                 "model": info["model"] if info else None,
+                "latest_date": info["latest_date"] if info else None,
                 "runs": runs,
                 "count": count,
                 "outcomes": outcomes,

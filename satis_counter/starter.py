@@ -32,6 +32,8 @@ import zoneinfo
 from pathlib import Path
 from typing import Any
 
+from . import started
+
 PROG = "satis_counter.shadow starter"
 KINDS = ("command", "files", "hours")
 BETWEEN = re.compile(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})")
@@ -252,7 +254,7 @@ WRITTEN = (
     'Next 1, try it by hand: run FILE twice. The last line it prints is {{"wakeAgent": true}} or\n'
     '  {{"wakeAgent": false}}{first}'
     "Next 2, run it in shadow beside the job for a while (it stops no run):\n"
-    "  python3.12 -m satis_counter.shadow wrap --job JOB --check FILE\n"
+    "  {wrap}\n"
     "FILE is the file you gave to --out; JOB is the job's full id (ask your agent for it).\n"
 )
 
@@ -392,7 +394,8 @@ def starter(args: argparse.Namespace) -> int:
     if between:
         zone = args.tz if args.tz is not None else "this machine's time"
         what = what.format(start=between[0], end=between[1], zone=zone)
-    print(WRITTEN.format(kind=v["kind"], what=what, first=FIRST[v["kind"]]), end="")
+    wrap = started.command("shadow", "wrap --job JOB --check FILE")
+    print(WRITTEN.format(kind=v["kind"], what=what, first=FIRST[v["kind"]], wrap=wrap), end="")
     return 0
 
 

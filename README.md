@@ -27,7 +27,7 @@ option: [Where the tokens went](counter.md#where-the-tokens-went).
 ## A week in three commands (Hermes Agent)
 
 1. The page above. Each cut it names carries a short job id. (On Claude Code the token page works; `saved` does not count its jobs yet.)
-2. Make one cut it names, then record it with the id from your page (`--what`: `gate`, `model`, `schedule`, `prompt`, `stopped` or `other`):
+2. Make one cut it names, then record it as below, with the id from your page (`--what`: `gate`, `model`, `schedule`, `prompt`, `stopped` or `other`). Or let your agent do the week: the same page command with `--ask 1` prints a message to paste to it.
 
    ```sh
    python3.12 -m satis_counter.saved note --home ~/.hermes --dir ~/agent-counter --job 8e41d06c --what gate
@@ -92,11 +92,11 @@ reads your agent's stored chats once a night, counts where you corrected the age
 often you had to say the same thing again.
 
 You need: Hermes Agent with some chats in `~/.hermes/state.db`, macOS or Linux, Python 3.12 or later
-(if your command is `python3.13` or a plain `python3` that is new enough, use that name), and the
-`claude` command (Claude Code), signed in. The counter's model calls run through that command (at
-most 16 calls on the first night and 6 on each later one; the caps are in the code). To keep the
-review on your own machine instead, give it a model command of your own:
-[`counter.md`](counter.md#asking-a-model-of-your-own-early) (early: not measured with any other model).
+(the token page above also runs on 3.11), and the `claude` command (Claude Code), signed in. If your
+command is `python3.13` or a plain `python3` that is new enough, use that name. The counter's model
+calls run through the `claude` command (at most 16 on the first night and 6 on each later one; the
+caps are in the code). To keep the review on your own machine instead, give it a model command of your
+own: [`counter.md`](counter.md#asking-a-model-of-your-own-early) (early: not measured with others).
 
 ```sh
 # 1. Get this folder (clone or download this repository), then, inside it:
@@ -159,7 +159,7 @@ what it would have done.
    proposed lessons until you review them** (`review`; command 2 above prints the line): with 0 kept
    lessons the check reads nothing and does nothing.
 3. Turn it on, in observe mode, for that profile (`hermes plugins config satis_lesson_check` lists
-   the settings; it does not set them):
+   the settings):
 
    ```sh
    hermes plugins enable satis_lesson_check
@@ -182,7 +182,7 @@ what it would have done.
 
    `lessons_file` is the file from command 2 above (only the lessons you kept are read), or one you
    write yourself, a line a lesson: `{"text": "Ask before deleting any file outside the project folder.", "tool": ["terminal"]}`. In this hand-written form
-   a line without `tool` makes every tool call checked, and `place` never places it.
+   a line without `tool` makes every tool call checked, and `place` never places it. This short form is for the Hermes check only; Claude Code's hooks need the `satis-lessons/1` file ([`lesson-format.md`](lesson-format.md)).
 4. Restart the agent. Settings are read once, when the plugin loads. After your next tool call,
    the last line of `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` says what happened:
    `same` or `moved_observe` is a check that worked; `gate_skip` and `no_lessons` mean no model was
@@ -256,7 +256,7 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.15"`): move the
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.16"`): move the
   old folder out of `plugins/` (never beside the new one), copy the new one, restart:
   [the commands](updating.md#the-hermes-plugin).
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then

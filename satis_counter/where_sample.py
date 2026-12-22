@@ -1,6 +1,6 @@
 """A sample of the page "Where the tokens went" on made-up data, before you point it at your agent.
 
-    python3.12 -m satis_counter.where --sample [--with-text]
+    python3.12 -m satis_counter.where --sample [--with-text] [--ask N]
 
 It writes a small made-up Hermes home into a temporary folder (two agents that do not exist: chats, a
 task board, a sub-agent, scheduled jobs, a plan that refuses calls), runs the real page on it, prints
@@ -23,11 +23,16 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
     )
     sys.exit(2)
 
+import contextlib
 import json
 import sqlite3
 import tempfile
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
+
+from . import started
 
 #: The made-up days: 2026-12-01 to 2026-12-10. A past day, so the page's "now" is the end of that day
 #: and never the real clock: the file is stable.
@@ -40,6 +45,14 @@ HEADER = (
     "to show the page, they are not a result. Printed by `python3.12 -m satis_counter.where --sample`\n"
     "with the page's own code, on two made-up agents in a folder it removes again.\n"
 )
+
+
+def header() -> str:
+    """The lines above the page; its command in the form this page was started by, whole on its line."""
+    if not started.by_entry_point():
+        return HEADER
+    own = "`python3.12 -m satis_counter.where --sample`\n"
+    return HEADER.replace(own, f"\n  {started.command('where', '--sample')}\n").replace(" \n", "\n")
 
 
 def _at(day: int, hour: int, minute: int = 0) -> float:
@@ -269,8 +282,9 @@ def write(home: Path, *, calls: bool = False, job_titles: bool = False) -> None:
     bot.write()
 
 
-def page(with_text: bool = False) -> str:
-    """The sample page: the header, then what the page prints on the made-up home."""
+@contextlib.contextmanager
+def _made(with_text: bool) -> Iterator[Any]:
+    """The page on the made-up home, which is there only inside the `with`."""
     from . import where
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -281,5 +295,19 @@ def page(with_text: bool = False) -> str:
         w = where.window(args)
         profiles, w["twice"] = where.read(args, w["start_ts"], w["end_ts"])
         w["board"] = where.read_boards(args, profiles, w["start_ts"], w["end_ts"])
-        lines = where.Page(profiles, args, w).lines()
-    return HEADER + "\n" + "\n".join(lines) + "\n"
+        yield where.Page(profiles, args, w)
+
+
+def ask(n: int, with_text: bool = False) -> int:
+    """`--sample --ask N`: the message for cut `n` of the sample page; its commands name `~/.hermes`."""
+    from . import where
+
+    with _made(with_text) as made:
+        return where.ask(made, n, "~/.hermes")
+
+
+def page(with_text: bool = False) -> str:
+    """The sample page: the header, then what the page prints on the made-up home."""
+    with _made(with_text) as made:
+        lines = made.lines()
+    return header() + "\n" + "\n".join(lines) + "\n"

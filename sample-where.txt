@@ -18,25 +18,27 @@ Tokens a day by plan over the last 3 days, and who asked for them (M = million, 
   Handed on: work one agent handed to another (the task board, helpers). On its own: work an agent
   started by itself (reviews, titles, summaries, this add-on's check).
 
-What could be cut, from the last 3 days (tokens a day):
+What could be cut, from the last 3 days (tokens a day; largest share of cost first, a trade last):
   1. Saves 440k a day (last 3 days). About 40% of this home's cost a day. A job of agent 1 (id
-     8e41d06c) said nothing in 33 of 36 runs in the last 3 days. Ask agent 1 to add a pre-check to
-     this job so it wakes the model only when there is something to say. If only the model can tell
-     (it searches and judges itself), a pre-check cannot help: run the job less often, or name the
-     sources it should read.
+     8e41d06c) said nothing in 33 of 36 runs in the last 3 days (55 of 60 in these 10 days). Ask
+     agent 1 to add a pre-check to this job so it wakes the model only when there is something to
+     say. If only the model can tell (it searches and judges itself), a pre-check cannot help: run
+     the job less often, or name the sources it should read.
      Try it in shadow first (it stops no run). A pre-check is a script whose last printed line is
      {"wakeAgent": false} to skip a run; python3.12 -m satis_counter.shadow starter writes one for
      you. With yours in place of YOUR_CHECK.py:
        python3.12 -m satis_counter.shadow wrap --job 8e41d06c5a2f --check YOUR_CHECK.py
   2. Saves 80k a day (last 3 days). About 7% of this home's cost a day. A job of agent 1 (id
-     3f9c2a7d) said nothing in 3 of 3 runs in the last 3 days. Its pre-check lets these runs
-     through: ask agent 1 to tighten it.
+     3f9c2a7d) said nothing in 3 of 3 runs in the last 3 days (9 of 10 in these 10 days). Its
+     pre-check lets these runs through: ask agent 1 to tighten it.
   3. A trade, not a saving: a job of agent 1 (id c27b9e3f), the largest routine job, takes 120k
      tokens a day (last 3 days) on large-model-1. About 11% of this home's cost a day. A smaller
      model would cost less a run, at the risk of worse work: your call. To try it, ask agent 1 to
      run this job on a smaller model.
+  Agent 1, 2, ...: the profiles of this home; --with-text prints their names.
+  To hand a cut to your agent: add --ask 1 (or 2, 3) to this command; it prints a message to paste.
   Cost shares weigh each token by its list-price ratio to fresh input (cache read 0.1, cache write
-  1.25, output 5), the same for every model. A share of cost, not your bill.
+  1.25, output 5). A share of cost, not your bill.
 
 Tokens: the pieces of text a model reads and writes; a plan counts them against its limits.
 Plan: the provider account an agent's calls are billed to, as the agent records it.
