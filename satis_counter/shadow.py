@@ -109,7 +109,7 @@ def limit():
 
 
 def read_verdict(out):
-    lines = [line for line in out.decode("utf-8", "replace").splitlines() if line.strip()]
+    lines = [line for line in out.decode("utf-8", "replace").split("\\n") if line.strip()]
     if not lines:
         return "no_verdict", True
     try:
@@ -283,30 +283,21 @@ def wrap(args: argparse.Namespace) -> int:
 # --- report --------------------------------------------------------------------------------------------
 
 
-def _when(value: Any) -> float:
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-
-
-def _lines(path: Path) -> list[str]:
-    """The file's lines; OSError or UnicodeDecodeError when it cannot be read."""
-    return path.read_text(encoding="utf-8").splitlines()
-
-
 def read_log(path: Path) -> tuple[list[dict[str, Any]], int]:
     """The shadow log: ticks `{"t", "job", "would_wake", "reason"}` and how many lines did not read."""
     ticks, skipped = [], 0
-    for line in _lines(path):
+    for line in cost.file_lines(path):
         if not line.strip():
             continue
         try:
             row = json.loads(line)
-            t = _when(row["ts"])
+            t = rd.iso_time(row["ts"])
             job, wake, reason = row["job"], row["would_wake"], row["reason"]
             if not (isinstance(job, str) and JOB_ID.fullmatch(job)) or not isinstance(wake, bool):
                 raise TypeError
             if reason not in REASONS:
                 raise TypeError
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, RecursionError):
             skipped += 1
             continue
         ticks.append({"t": t, "job": job, "would_wake": wake, "reason": reason})
@@ -318,19 +309,19 @@ def read_audit(path: Path) -> tuple[list[dict[str, Any]], int]:
     read. A line without a true-or-false `response_silent` does not say whether its run was silent: unless
     it holds an error its outcome is UNSAID, never "said something"."""
     runs, skipped = [], 0
-    for line in _lines(path):
+    for line in cost.file_lines(path):
         if not line.strip():
             continue
         try:
             row = json.loads(line)
-            t = _when(row["ts"] if "ts" in row else row["timestamp"])  # the older name, as `read_fires`
+            t = rd.iso_time(row["ts"] if "ts" in row else row["timestamp"])  # the older name, as `read_fires`
             job, total, error = row["job_id"], row.get("total_tokens"), row.get("error")
             silent = row.get("response_silent")
             ok = isinstance(job, str) and job
             ok = ok and (total is None or (isinstance(total, int) and not isinstance(total, bool)))
-            if not ok or not (error is None or isinstance(error, str)):
+            if not ok or cost.too_many(total) or not (error is None or isinstance(error, str)):
                 raise TypeError
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, RecursionError):
             skipped += 1
             continue
         if error is not None:

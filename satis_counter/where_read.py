@@ -37,7 +37,8 @@ Facts of the harness this relies on (read in its source, version 0.23.6):
   the thread making it (`agent/client_lifecycle.py:159-164`). A call is counted once: an attempt
   line starts a new call when its `n` is 1 or not above the last `n` seen in the same group and
   plan (a log that starts mid-call still counts that call once). On a real home each refused call
-  was three lines.
+  was three lines. A call keeps the tag of its line, inside this command only: `whose` looks it up among
+  the sessions of the database, to tell the run of a job from other work. It is never printed.
 - The per-fire file `cron/usage_audit.jsonl` (`cron/scheduler.py`, `_FireAudit`): one line a fire
   that reached the agent, time in UTC, with the model the fire ran on (`model`, line 2428). Two keys
   have a second name, from one person's words about their own file (no such file was seen): the time is
@@ -69,6 +70,7 @@ import json
 import os
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -87,7 +89,7 @@ COLUMNS = (YOU, AGENTS, SCHEDULED, BACKGROUND)
 BY_SOURCE = {"cron": SCHEDULED, "kanban": AGENTS, "subagent": AGENTS}
 #: A row with one of these tasks is the conversation itself on another route: it is in the
 #: session's own totals (`update_token_counts`, task argument), so it counts in its session's source.
-CONVERSATION_TASKS = ("", "voice_chat")
+CONVERSATION_TASKS = cost.CONVERSATION_TASKS
 REVIEW_TASK = "background_review"
 CHECK_TASK = "satis_lesson_check"
 CRON_OWNER = "cron-owner"
@@ -96,14 +98,25 @@ LEGACY_RUN = re.compile(r"cron_(.+)_\d{8}_\d{6}")
 #: usage limit (HTTP 429).
 ATTEMPT = re.compile(
     r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*?API call failed \(attempt (\d+)[^)]*\) "
-    r"error_type=(\S+) .*?\bprovider=(\S+)"
+    r"error_type=(\S+) .*?\bprovider=(.+?(?= base_url=)|\S+)"
 )
 THREAD = re.compile(r"\bthread=(\S+)")
 #: The session tag of a log line: the bracket right after the level, in both log forms.
 SESSION = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ (?:- \S+ - )?[A-Z]+ \[([^\]]+)\] ")
 #: A model name as the per-fire file records it, printed only in this shape (never a path).
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+/-]{0,47}")
+#: A plan, a session source or a task is printed as recorded only in that shape and without these: a model's
+#: name may hold them, in the others they are a path or an address (`plain`).
+NOT_IN_A_LABEL = frozenset("/\\@")
+#: The most characters of any other recorded label with --with-text: the token table's first column.
+LABEL_WIDTH = 22
+NO_PLAN, NO_SOURCE = "plan not recorded", "not recorded"
 STARTS = Path("plugin-data") / "satis_lesson_check" / "starts.jsonl"
+#: Whose a refused call was (`whose`).
+OF_JOB, OF_CHAT, OF_ELSE, NO_TAG, NOT_KNOWN = "job", "chat", "else", "no tag", "not known"
+#: Sources that are neither a chat nor a scheduled run: something outside the agent's own schedule can
+#: start them again and again.
+NO_CHAT = ("kanban", "oneshot", "tool", "local", "unknown")
 DB_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, OverflowError)
 #: The task board (see the module's note). Of each tuple of columns the first present is read.
 BOARD = "kanban.db"
@@ -129,13 +142,21 @@ def local_day(t: float) -> date:
 
 
 def _num(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return value if 0 < value <= cost.MOST_TOKENS else 0
 
 
-def _time(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 1e11:
-        return float(value)
-    return None
+#: A time of the record in seconds; None when it is no number or of no year from 2000 to 2100.
+_time = cost.read_time
+
+
+def iso_time(text: str) -> float:
+    """A time written as ISO text, in seconds; ValueError when it is outside the years a time can be of."""
+    t = _time(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+    if t is None:
+        raise ValueError("no time of these years")
+    return t
 
 
 def _columns(db: sqlite3.Connection, table: str) -> set[str]:
@@ -188,7 +209,7 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
         "replies": {},  # root session id -> "said nothing" / "said something" / "no reply stored"
         "jobs": None,
         "skipped": collections.Counter(),
-        "refusals": None,  # [(time, plan)] a refused call, or None without a log
+        "refusals": None,  # [(time, plan, session tag or None)] a refused call, or None without a log
         "cli": None,  # the profile as the harness's command names it: "" the home's own, None unknown
         "logs": [],
         "latest": None,  # the latest row time before the window's end, any day (None: no row)
@@ -240,6 +261,7 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
             "plan": row[4] if isinstance(row[4], str) else "",
             "calls": _num(row[5]),
             "usage": dict(zip(USAGE, (_num(v) for v in row[6:10]), strict=True)),
+            "too_many": cost.too_many(*row[6:10]),
         }
     used = _columns(con, "session_model_usage")
     talked: set[str] = set()  # sessions with a conversation row, at any time
@@ -253,6 +275,9 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
                 continue
             if task in CONVERSATION_TASKS:
                 talked.add(sid)
+            if cost.too_many(*row[5:9]):
+                p["skipped"]["usage rows"] += 1
+                continue
             started = sessions.get(sid, {}).get("started")
             last = _time(row[10])
             t = last if last is not None else started
@@ -262,6 +287,9 @@ def _read(con: sqlite3.Connection, p: dict[str, Any], start_ts: float, end_ts: f
                 "model": row[3] if isinstance(row[3], str) else "", "calls": _num(row[4]), "usage": usage,
             })  # fmt: skip
     for sid, s in sessions.items():
+        if sid not in talked and s["too_many"]:
+            p["skipped"]["session totals"] += 1
+            continue
         if sid in talked or not sum(s["usage"].values()):
             continue
         # No conversation row: the session's own totals are its conversation (see the module's note).
@@ -368,27 +396,27 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
     if not os.path.isfile(path):
         return
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        lines = cost.file_lines(path, errors="replace")
     except OSError:
         p["skipped"]["fire file not readable"] += 1
         return
     fires, first = [], None
-    for line in text.splitlines():
+    for line in lines:
         if not line.strip():
             continue
         try:
             row = json.loads(line)
             stamp = row["ts"] if "ts" in row else row["timestamp"]
-            t = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            t = iso_time(stamp)
             job, total, error = row["job_id"], row.get("total_tokens"), row.get("error")
             says = "response_silent" in row
             silent = row["response_silent"] if says else None
             model = row["model"] if "model" in row else row.get("model_used")
             ok = isinstance(job, str) and job and (not says or isinstance(silent, bool))
             ok = ok and (total is None or (isinstance(total, int) and not isinstance(total, bool)))
-            if not ok or not (error is None or isinstance(error, str)):
+            if not ok or cost.too_many(total) or not (error is None or isinstance(error, str)):
                 raise TypeError
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, RecursionError):
             p["skipped"]["fire lines"] += 1
             continue
         first = t if first is None else min(first, t)
@@ -482,8 +510,9 @@ def own_name(job: dict[str, Any]) -> str | None:
 
 
 def read_refusals(p: dict[str, Any]) -> None:
-    """Refused calls in `logs/agent.log*`: (time of its last refused attempt, plan), one a call, its
-    retries counted once (see the module's note). A missing log leaves None."""
+    """Refused calls in `logs/agent.log*`: (time of its last refused attempt, plan, the session tag of its
+    line or None), one a call, its retries counted once (see the module's note). A missing log leaves
+    None."""
     try:
         logs = sorted(q for q in (p["folder"] / "logs").glob("agent.log*") if os.path.isfile(q))
     except OSError:
@@ -498,7 +527,7 @@ def read_refusals(p: dict[str, Any]) -> None:
                 lines.update(line for line in text if "API call failed (attempt" in line)
         except OSError:
             p["skipped"]["log files not readable"] += 1
-    found: list[tuple[float, str]] = []
+    found: list[tuple[float, str, str | None]] = []
     # ((("session", tag) or ("thread", name)), plan) -> (last attempt number, index in `found` or None)
     calls: dict[tuple[tuple[str, str], str], tuple[int, int | None]] = {}
     # The files are read newest first: the lines go back in time order (the stamp leads each line).
@@ -512,23 +541,52 @@ def read_refusals(p: dict[str, Any]) -> None:
         else:
             thread = THREAD.search(line)
             key = (("thread", thread[1] if thread else ""), m[4])
+        if len(m[2]) > cost.MOST_DIGITS:
+            p["skipped"]["refused-call lines"] += 1
+            continue
         n = int(m[2])
         last, at = calls.get(key, (0, None))
         if n == 1 or n <= last:
             at = None  # a new call
         if m[3] == "RateLimitError" or "summary=HTTP 429:" in line:
             try:
-                t = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S").timestamp()
-            except (ValueError, OverflowError):
+                t = iso_time(m[1])
+            except (ValueError, OverflowError, OSError):
                 calls[key] = (n, at)
                 continue
             if at is None:
                 at = len(found)
-                found.append((t, m[4]))
+                found.append((t, m[4], session[1] if session else None))
             else:
-                found[at] = (t, m[4])
+                found[at] = (t, m[4], session[1] if session else None)
         calls[key] = (n, at)
     p["refusals"] = found
+
+
+def whose(p: dict[str, Any], tag: str | None) -> tuple[str, str | None]:
+    """Whose a refused call was, by the session tag of its line: (OF_JOB, the job's id) for a session of a
+    scheduled run or one it went on in; OF_CHAT for a chat and for a helper a chat started; OF_ELSE for a
+    task of the task board or a program (it can start again by itself); NO_TAG; else NOT_KNOWN: a session
+    the database does not hold, or a helper of a scheduled run or of a session that is not recorded."""
+    if tag is None:
+        return NO_TAG, None
+    sessions, job_of = p["sessions"], p["job_of"]
+    job = job_of.get(tag)
+    if job is None and tag not in sessions and (m := LEGACY_RUN.fullmatch(tag)):
+        job = m[1]  # the run's id names its job, also when the run left no row
+    if job is not None:
+        return OF_JOB, job
+    at: str | None = tag
+    for _ in range(64):
+        if at in job_of or at not in sessions:
+            break
+        source = sessions[at]["source"]
+        if source in ("", "cron"):
+            break
+        if source != "subagent":
+            return (OF_ELSE if source in NO_CHAT else OF_CHAT), None
+        at = sessions[at]["parent"]
+    return NOT_KNOWN, None
 
 
 def board_time(value: Any) -> float | None:
@@ -541,9 +599,7 @@ def board_time(value: Any) -> float | None:
             v = float(value)
         except OverflowError:
             return None
-        if 1e11 <= v <= 1e14:
-            return v / 1000
-        return v if 0 < v < 1e11 else None
+        return _time(v / 1000 if v >= 1e11 else v)
     if isinstance(value, str):
         text = value.strip()
         try:
@@ -551,7 +607,7 @@ def board_time(value: Any) -> float | None:
         except ValueError:
             pass
         try:
-            return datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text).timestamp()
+            return iso_time(text)
         except (ValueError, OverflowError, OSError):
             return None
     return None
@@ -634,7 +690,70 @@ def column(p: dict[str, Any], row: dict[str, Any]) -> str:
 
 
 def plan_name(plan: str) -> str:
-    return plan.strip() or "plan not recorded"
+    return plan.strip() or NO_PLAN
+
+
+def source_name(p: dict[str, Any], row: dict[str, Any]) -> str:
+    """The source the agent recorded for a row's session."""
+    return p["sessions"].get(row["sid"], {}).get("source", "").strip() or NO_SOURCE
+
+
+def plain(name: str) -> bool:
+    """Whether a recorded label (a plan, a session source, a task) may be printed as it is recorded."""
+    return bool(MODEL.fullmatch(name)) and not NOT_IN_A_LABEL & set(name)
+
+
+def cut(name: str) -> str:
+    return name if len(name) <= LABEL_WIDTH else f"{name[:10]}~{name[-11:]}"
+
+
+def words(name: str) -> str:
+    """A recorded label for --with-text: whole when it is `plain`, else without its control characters
+    and cut to the table's width."""
+    if plain(name):
+        return name
+    return cut("".join(c for c in " ".join(name.split()) if c.isprintable()))
+
+
+class Labels:
+    """The one rule for printing a recorded label of a kind ("plan", "source" or "task"): as recorded when
+    it is `plain`, else "<kind> N", numbered by tokens, largest first, the same number everywhere on one
+    page; with --with-text the recorded words. `own`: the page's words for a label not recorded."""
+
+    def __init__(self, kind: str, spent: Mapping[str, int], with_text: bool, own: str = "") -> None:
+        self.kind, self.with_text, self.own = kind, with_text, own
+        self.numbers: dict[str, int] = {}
+        self.aliased = False  # whether the page printed an alias
+        for name in sorted(spent, key=lambda name: (-spent[name], name)):
+            self._number(name)
+
+    def _number(self, name: str) -> int | None:
+        if name == self.own or plain(name):
+            return None
+        return self.numbers.setdefault(name, len(self.numbers) + 1)
+
+    def __call__(self, name: str) -> str:
+        number = self._number(name)
+        if number is None or (self.with_text and words(name)):
+            return name if number is None else words(name)
+        self.aliased = True
+        return f"{self.kind} {number}"
+
+
+AUXILIARY = "auxiliary:"
+#: The background tasks the weekly receipt names: the harness's own and this add-on's check.
+RECEIPT_TASKS = frozenset(cost.AUX_WORDS) | {CHECK_TASK, *CONVERSATION_TASKS} - {""}
+
+
+def receipt_class(kind: str, with_text: bool) -> str:
+    """A class of call of the cost record as the receipt prints it: a background task it does not know is
+    `other` (all such tasks one class), with --with-text its recorded words."""
+    if not kind.startswith(AUXILIARY):
+        return kind if plain(kind) else (with_text and words(kind)) or "other"
+    task = kind.removeprefix(AUXILIARY).strip()
+    if task in RECEIPT_TASKS:
+        return kind
+    return f"{AUXILIARY} {(with_text and words(task)) or 'other'}"
 
 
 class Found:
@@ -661,6 +780,21 @@ class Found:
             for r in p["rows"]:
                 self.plans[plan_name(r["plan"])][column(p, r)] += tokens(r)
         self.jobs = [j for p in ok for j in jobs_of(p, window)]
+        # How each recorded label is printed (`Labels`), numbered over the page's days.
+        plans = collections.Counter({name: sum(counts.values()) for name, counts in self.plans.items()})
+        plans.update({plan_name(plan): 0 for p in ok + bad for _t, plan, _tag in p["refusals"] or []})
+        sources: collections.Counter = collections.Counter()
+        tasks: collections.Counter = collections.Counter()
+        for p in ok:
+            for r in p["rows"]:
+                if r["task"] in CONVERSATION_TASKS:
+                    sources[source_name(p, r)] += tokens(r)
+                else:
+                    tasks[r["task"].strip()] += tokens(r)
+        text = bool(getattr(args, "with_text", False))
+        self.plan_label = Labels("plan", plans, text, NO_PLAN)
+        self.source_label = Labels("source", sources, text, NO_SOURCE)
+        self.task_label = Labels("task", tasks, text)
 
 
 def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
@@ -732,11 +866,11 @@ def runs_file(path: Path) -> dict[str, Any]:
     """A `runs.jsonl` the cost command wrote (log-derived). Lines that do not read are skipped and counted."""
     found: dict[str, Any] = {"rows": [], "skipped": 0, "problem": None}
     try:
-        text = path.read_text(encoding="utf-8")
+        lines = cost.file_lines(path)
     except (OSError, UnicodeDecodeError) as error:
         found["problem"] = f"the runs file cannot be read ({type(error).__name__})"
         return found
-    for line in text.splitlines():
+    for line in lines:
         try:
             row = json.loads(line)
             ok = _run_line(row)
@@ -760,6 +894,8 @@ def _run_line(row: Any) -> bool:
     counts = [usage.get(k, 0) for k in USAGE] + [row.get("calls", 0)]
     if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in counts):
         return False
+    if cost.too_many(*counts):
+        return False
     return isinstance(row.get("job", ""), str) and row.get("outcome") in (None, "nothing", "work")
 
 
@@ -767,16 +903,18 @@ def placed(path: Path) -> dict[str, int] | None:
     """Session mark -> characters placed at its start (each section's largest block, added); None
     without a readable start log."""
     try:
-        text = path.read_text(encoding="utf-8")
+        lines = cost.file_lines(path)
     except (OSError, UnicodeDecodeError):
         return None
     sections: dict[str, dict[Any, int]] = collections.defaultdict(dict)
-    for line in text.splitlines():
+    for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
         if not isinstance(row, dict) or row.get("code") not in ("placed", "kept_last_block"):
+            continue
+        if cost.too_many(row.get("chars")):
             continue
         chars, mark = row.get("chars"), row.get("session")
         if isinstance(mark, str) and isinstance(chars, int) and not isinstance(chars, bool) and chars > 0:

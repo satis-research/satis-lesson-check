@@ -31,7 +31,6 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +132,7 @@ def _time(line: dict[str, Any]) -> float | None:
     if not isinstance(stamp, str):
         return None
     try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        return rd.iso_time(stamp)
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -173,7 +172,9 @@ def read_file(path: Path) -> dict[str, Any] | None:
 
 
 def _number(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if 0 <= value <= cost.MOST_TOKENS else None
 
 
 def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> dict[str, Any]:

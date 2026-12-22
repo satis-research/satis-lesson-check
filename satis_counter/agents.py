@@ -70,7 +70,7 @@ def _starts(check_log: Path | None, label: str, start: float, end: float) -> dic
     rows = [
         row
         for row in receipt._rows(path)
-        if (t := receipt._number(row.get("t"))) is not None
+        if (t := receipt._when(row.get("t"))) is not None
         and start <= t < end
         and row.get("agent", label) == label
     ]
@@ -88,9 +88,7 @@ def _blind(check_log: Path | None, start: float, end: float) -> int:
     return sum(
         1
         for row in receipt._rows(check_log)
-        if row.get("history") is False
-        and (t := receipt._number(row.get("t"))) is not None
-        and start <= t < end
+        if row.get("history") is False and (t := receipt._when(row.get("t"))) is not None and start <= t < end
     )
 
 

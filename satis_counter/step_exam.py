@@ -18,7 +18,7 @@ class StepExamError(ValueError):
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     found = []
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8").split("\n")
     except OSError as error:
         raise StepExamError(f"{path}: cannot be read ({error.strerror})") from None
     for number, line in enumerate(lines, 1):

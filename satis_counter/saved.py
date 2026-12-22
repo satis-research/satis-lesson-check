@@ -90,8 +90,13 @@ sets the forecast beside the after days' mean saving, and its days below every b
 counted, and every line that gives it gives also how many runs the after days held beside how many
 the before days' rate gives, with one more line when they differ by a whole run or more (the mean moves
 with that count on a short window). A day the cost record has no log for (`coverage.json` "gaps":
-the agent's log had rotated past it before `cost` ran again, with the part day after it) is in
-neither window. A day is credited to
+the agent's log had rotated past it, or past a part of it, before `cost` ran again, with the part day
+after it; or a line of it did not read when `cost` ran) is in neither window. Nor is a day on which the
+job ran and all its runs and their side calls together used 0 tokens: such a run failed or was refused
+before the model answered, which is not a saving; the page says how many days it left out for this. A
+day with some runs at 0 and some above stays, and so does a day with no run. While a line of the cost
+record does not read, no saving is counted at all: the day it was of would look cheaper than it was,
+and which day that is cannot be told. A day is credited to
 "satis" only when every change in force came from a Satis page, to "both" when some did. A job with
 no run under its name on any of 3 or more after days, while a job name first seen in the record on or
 after its first change is there, is not counted (it may have been renamed; jobs are matched by name;
@@ -272,11 +277,11 @@ def read_changes(path: Path, home: Path | None = None) -> list[dict[str, Any]]:
     if not path.is_file():
         raise CostError("no changes recorded yet: record one with `saved note` (or give --changes FILE)")
     try:
-        text = path.read_text(encoding="utf-8")
+        lines = cost.file_lines(path)
     except (OSError, UnicodeDecodeError):
         raise CostError("the changes file cannot be read") from None
     changes = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         where = f"the changes file, line {number}"
@@ -395,6 +400,15 @@ def _add(
         line[3] += 1  # a line without a run's mark is one fire
 
 
+def _damaged(folder: Path) -> int:
+    """How many lines of the cost record do not read (`cost.read_record`)."""
+    path = folder / "cost" / "runs.jsonl"
+    try:
+        return len(cost.read_record(path)[1]) if path.is_file() else 0
+    except OSError:
+        raise CostError("cost/runs.jsonl cannot be read") from None
+
+
 def _by_job(
     folder: Path, jobs: set[str]
 ) -> tuple[dict[str, dict[date, dict[str, int]]], dict[str, date | None], set[str | None]]:
@@ -459,6 +473,12 @@ def _spread(values: list[int]) -> dict[str, float]:
     return {"least": min(values), "median": statistics.median(values), "most": max(values)}
 
 
+def _no_tokens(day: dict[str, Any] | None) -> bool:
+    """Build 74b: a day the job ran on and used no tokens (a run that failed or was refused before the
+    model answered; a line with no token count adds 0). In neither window. A day with no run is not one."""
+    return day is not None and day["fires"] > 0 and day["tokens"] == 0
+
+
 def _before_span(
     days: dict[date, Any],
     covered: tuple[date, date],
@@ -469,13 +489,15 @@ def _before_span(
 ) -> tuple[list[date], dict[str, Any] | None]:
     """A job's before days for a change on `first`: from the latest of the record's first day,
     `before_days` days back and the job's first day in the record, to the day before the change (not
-    past the record's last day), stopped at a change of schedule unless `whole` (build 65); and that
-    break (`_schedule_break`), or None. `saved` and `saved note` both count by this."""
+    past the record's last day), without the days in `gaps` and those that ran on no tokens
+    (`_no_tokens`), stopped at a change of schedule unless `whole` (build 65); and that break
+    (`_schedule_break`), or None. `saved` and `saved note` both count by this."""
     lo, hi = covered
     # A job's before days start at its first day in the record: the days before it first ran are not
     # days it ran 0 times (it did not exist yet), so they would read as a saving the wrong way.
     start = max(lo, first - timedelta(days=before_days), min(days, default=lo))
-    before = [d for d in _span(start, min(hi, first - timedelta(days=1))) if d not in gaps]
+    before = _span(start, min(hi, first - timedelta(days=1)))
+    before = [d for d in before if d not in gaps and not _no_tokens(days.get(d))]
     broke = None if whole else _schedule_break([days[d]["fires"] if d in days else 0 for d in before])
     if broke is None:
         return before, None
@@ -544,6 +566,10 @@ def _job(
     changed = {c["day"] for c in changes}
     before, broke = _before_span(days, covered, first, before_days, gaps, whole_before)
     known = len(before) >= MIN_BEFORE
+    # Build 74b: the days left out for no tokens, in the before window (from its first day when a change
+    # of schedule ended it) and after the change.
+    window = _span(before[0] if broke else max(lo, first - timedelta(days=before_days)), hi)
+    no_tokens = [d for d in window if d not in changed and d not in gaps and _no_tokens(days.get(d))]
     out: dict[str, Any] = {
         "changes": [
             {"n": n, "day": c["day"].isoformat(), "what": c["what"], "from": c["from"], "note": c["note"]}
@@ -553,6 +579,10 @@ def _job(
         "known": known,
         "before": {"days": len(before), "schedule_break": broke}
         | ({"from": before[0].isoformat()} if broke else {}),
+        "no_token_days": {
+            "before": sum(d < first for d in no_tokens),
+            "after": sum(first < d <= until for d in no_tokens),
+        },
         "forecast_not_for_this_change": not_for_this,
         "change_days": [
             {"day": d.isoformat(), "changes": [n for n, c in enumerate(changes, 1) if c["day"] == d]}
@@ -585,7 +615,7 @@ def _job(
         out["before"]["base"] = base
     after = []
     for d in _span(first + timedelta(days=1), min(hi, until)):
-        if d in changed or d in gaps:
+        if d in changed or d in gaps or _no_tokens(days.get(d)):
             continue
         in_force = [(n, c) for n, c in enumerate(changes, start=1) if c["day"] < d]
         froms = {c["from"] for _n, c in in_force}
@@ -932,7 +962,7 @@ def gather(
     own = _own_use(
         folder, satis_days, check_log=check_log, lessons_file=lessons_file, place_sections=place_sections
     )
-    return {
+    found = {
         "method": "saved-v1",
         "what_this_is": "a before/after count on one agent, not an experiment",
         "covers": {"from": covered[0].isoformat(), "to": covered[1].isoformat()},
@@ -949,19 +979,44 @@ def gather(
         "saved": total,
         "own_use": own,
         "net_satis": total["satis"]["tokens"] - own["known_tokens"],
+        "lines_not_read": _damaged(folder),
         "closing": list(CLOSING),
     }
+    return _no_saving(found) if found["lines_not_read"] else found
+
+
+#: Every figure of a job that is a saving, or is made from one.
+SAVINGS = ("saved", "saved_uncached", "saved_weighted", "below_every_before_day")
+MEASURED = (
+    "measured_median_a_day", "measured_weighted_median_a_day", "days_below", "measured_saved_after",
+    "measured_weighted_saved_after", "runs_after",
+)  # fmt: skip
+
+
+def _no_saving(found: dict[str, Any]) -> dict[str, Any]:
+    """A line of the cost record does not read: every saving is not known (null), and no job is in a sum.
+    What was counted (tokens, fires) stays as it was read."""
+    for job in found["jobs"]:
+        if job["known"]:
+            job |= {"known": False, "why": "damaged"}
+        for line in [*job["after_days"], job["after"]]:
+            line |= {key: None for key in SAVINGS if key in line}
+        job |= {key: None for key in MEASURED if key in job}
+    nothing = {"tokens": None, "uncached": None, "weighted": None}
+    return found | {"saved_by_day": {}, "saved": {h: dict(nothing) for h in HEADINGS}, "net_satis": None}
 
 
 def _renamed(own: list[dict[str, Any]], job: dict[str, Any], held: dict[str, date | None]) -> list[str]:
     """Build 55 (review M2): the scheduled job names first seen in the record on or after the job's
-    first change, when the job has `MIN_AFTER` or more after days and no run in any of them, and its
+    first change, when the job has `MIN_AFTER` or more after days and no run since the change (one that
+    used no tokens is a run: its day is no after day, but the name is still in use), and its
     first change is not `stopped`; else []. Jobs are matched by name, so a job renamed at the change
     would read as wholly saved: such a job is in no sum. A gate that removed every run, with no new
     name in the record, is measured as before."""
     first = own[0]
     after = job["after_days"]
-    if first["what"] == "stopped" or len(after) < MIN_AFTER or any(d["fires"] for d in after):
+    ran = any(d["fires"] for d in after) or job["no_token_days"]["after"]
+    if first["what"] == "stopped" or len(after) < MIN_AFTER or ran:
         return []
     return sorted(
         name
@@ -1047,6 +1102,13 @@ def _other_cut_lines(job: dict[str, Any]) -> list[str]:
     return ["  " + OTHER_CUT.format(words=words)]
 
 
+#: A line of the cost record that does not read: said once at the top, and under each job in its place.
+NOT_READ = (
+    "{n} line{s} of the cost record do{es} not read or {are} gone, so a day may look cheaper than it was: "
+    "no saving is counted."
+)
+NO_SAVING = "  no saving is counted: a line of the cost record does not read (above)"
+
 #: Build 65: a job that does not run any more, by its status in the home's jobs file.
 STATUS_WORDS = {"paused": "paused", "finished": "finished", "one-off": "a one-off"}
 NOT_LIVE = (
@@ -1068,6 +1130,17 @@ def _break_lines(before: dict[str, Any]) -> list[str]:
     """One line when before days were left out at a change of schedule."""
     broke = before.get("schedule_break")
     return [f"  {_break_said(before['from'], broke)} (--whole-before counts them)"] if broke else []
+
+
+def _no_token_lines(job: dict[str, Any]) -> list[str]:
+    """Build 74b: one line when days were left out of either window because the job ran on no tokens."""
+    n = sum(job["no_token_days"].values())
+    if not n or not job["in_record"] or job.get("why") in ("renamed", "damaged"):
+        return []
+    return [
+        f"  {n} day{'' if n == 1 else 's'} left out: the job ran and used no tokens "
+        "(a failed or refused run is not a saving)."
+    ]
 
 
 def _job_lines(
@@ -1112,6 +1185,8 @@ def _job_lines(
             else f"{len(names)} new job name{'' if len(names) == 1 else 's'}"
         )
         return [*lines, RENAMED.format(new=new, id="<id>")]
+    if job.get("why") == "damaged":
+        return [*lines, NO_SAVING]
     after, before = job["after"], job["before"]
     after_days = f"{after['days']} day{'' if after['days'] == 1 else 's'}"
     before_days = f"{before['days']} day{'' if before['days'] == 1 else 's'}"
@@ -1143,7 +1218,8 @@ def _job_lines(
         )
     lines += _break_lines(before)
     if not after["days"]:
-        lines.append(f"  after: no day yet (the record covers to {covers_to}, the page counts to {until})")
+        none = "no day to count" if job["no_token_days"]["after"] else "no day yet"
+        lines.append(f"  after: {none} (the record covers to {covers_to}, the page counts to {until})")
         return lines
     lines.append(
         "  after, a day [changes in force]: fires, tokens, saved = the before "
@@ -1175,7 +1251,7 @@ def _forecast_lines(job: dict[str, Any]) -> list[str]:
     """The token page's forecast beside what was measured: two numbers side by side, no verdict."""
     if job.get("forecast_not_for_this_change"):
         return [NOT_COMPARED]
-    if job.get("why") == "renamed":
+    if job.get("why") in ("renamed", "damaged"):
         return []  # in no sum: its lines say why, in place of what was measured
     forecast = job.get("forecast_tokens_a_day")
     per_run = (job.get("forecast_tokens_a_run"), job.get("forecast_weighted_a_run"))
@@ -1217,7 +1293,7 @@ EARLIER_RULE = (
 
 def _earlier_rule_lines(job: dict[str, Any]) -> list[str]:
     """Once under a job one of whose notes carries a forecast and no `"weights"` (or 1)."""
-    return [EARLIER_RULE] if job.get("forecast_earlier_rule") else []
+    return [EARLIER_RULE] if job.get("forecast_earlier_rule") and job.get("why") != "damaged" else []
 
 
 def _forecast_run_lines(job: dict[str, Any]) -> list[str]:
@@ -1253,8 +1329,14 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
     ]
     for lo, hi in found.get("gaps") or []:
         lines.append(
-            f"No log for {lo if lo == hi else f'{lo} to {hi}'} when the record was brought up to date "
-            "(the agent's log had rotated past it): in neither window."
+            f"Not whole in the record: {lo if lo == hi else f'{lo} to {hi}'} (the agent's log had rotated "
+            "past it, or a line of the record did not read): in neither window."
+        )
+    if n := found.get("lines_not_read"):
+        lines.append(
+            NOT_READ.format(
+                n=f"{n:,}", s="" if n == 1 else "s", es="es" if n == 1 else "", are="is" if n == 1 else "are"
+            )
         )
     for job in found["jobs"]:
         lines += [
@@ -1267,6 +1349,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
                 held=found.get("record_jobs"),
                 count=found.get("record_jobs_held", 0),
             ),
+            *_no_token_lines(job),
             *_forecast_lines(job),
             *_other_cut_lines(job),
             *_short_window_lines(job),
@@ -1277,7 +1360,9 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "",
         "Saved, tokens a day, by where the changes in force came from (both: some from Satis, some not)",
     ]
-    if not found["saved_by_day"]:
+    if found.get("lines_not_read"):
+        lines.append("  not known")
+    elif not found["saved_by_day"]:
         lines.append("  no day to count: no job has 3 before days and a day after its change")
     else:
         lines.append(f"  {'day':<14}" + "".join(f"{h:>14}" for h in HEADINGS))
@@ -1325,6 +1410,8 @@ def _own_lines(found: dict[str, Any]) -> list[str]:
     else:
         lines.append(f"  the placed lessons: {uncounted_words('placed', placed)}")
     lines += NOT_COUNTED
+    if satis is None:
+        return [*lines, "Net for satis: not known (a line of the cost record does not read)."]
     used = f"Net for satis: {_n(satis)} saved less {own['known_tokens']:,} used"
     if not own["left_out"]:
         lines.append(f"{used} = {_n(found['net_satis'])} tokens, over the same {own['days']} days.")

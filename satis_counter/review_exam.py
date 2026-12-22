@@ -397,7 +397,7 @@ def changed(out: Path, state: Mapping[str, Any]) -> list[str]:
         return []
     before = {
         key(row): row.get("fingerprint")
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in path.read_text(encoding="utf-8").split("\n")
         if line.strip()
         for row in [json.loads(line)]
     }

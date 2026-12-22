@@ -217,7 +217,7 @@ def names(j: dict[str, Any]) -> str:
 def why(page: Any, item: dict[str, Any]) -> str:
     """The page's own counts for the cut, and its sentence on the dates the job's instructions name."""
     w = page.w
-    dates = where.dates_said(page.found, item["job"])
+    dates = where.dates_said(page.found, item["job"], trade=item["kind"] == "smaller_model")
     dates = f" {dates}" if dates else ""
     counted = f"on my token page of {w['start']} to {w['end']}"
     if item["kind"] == "smaller_model":

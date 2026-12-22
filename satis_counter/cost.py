@@ -17,7 +17,9 @@ today), then one line a day; it needs no key and no finished night.
 How a run is classed, from the session's `source`: `cron` is "scheduled", `kanban` and
 `subagent` are "sub-agent", `oneshot` is "oneshot", every other source is "interactive"
 (a person's chats on any channel; `coverage.json` lists the sources counted so). The agent's own
-side calls (background reviews, cache refreshes, titles, summaries) are "auxiliary: <task>".
+side calls (background reviews, cache refreshes, titles, summaries) are "auxiliary: <task>", the task as
+the agent recorded it: the file stays on your machine, and a page prints a task it does not know as
+"other".
 
 What a line is: a session's model calls on one model on one day, from the log's `API call`
 lines (a chat that runs for days is one line a day; a scheduled run is kept whole on the day of
@@ -48,7 +50,10 @@ file is gone are kept from earlier runs.
 
 The log is the only place a call's time and model are written, and logs rotate: the file covers
 the days the log still holds. Run it nightly to keep more (it keeps the lines of days the log
-no longer covers).
+no longer covers, and of the log's first day when an earlier run read more of it). A day of which
+calls may be missing is named in `coverage.json` under `gaps`: the log had rotated past a part of it,
+or a line of the record did not read. A voice turn is a turn of the conversation: it is counted from
+the log, and from the database only when the log holds no call of its session.
 """
 
 from __future__ import annotations
@@ -68,6 +73,7 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
 import argparse
 import collections
 import contextlib
+import functools
 import glob
 import hashlib
 import json
@@ -76,9 +82,17 @@ import re
 import secrets
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+#: What a recorded number or time may be, for every reader of the counter: a token count above MOST_TOKENS
+#: or a number of more than MOST_DIGITS digits in a log line does not read, and a time outside these years
+#: is no time.
+MOST_TOKENS = 10**15
+MOST_DIGITS = 18
+FIRST_YEAR, LAST_YEAR = 2000, 2100
+_FROM, _BEFORE = (datetime(year, 1, 1, tzinfo=UTC).timestamp() for year in (FIRST_YEAR, LAST_YEAR + 1))
 
 CLASS_BY_SOURCE = {
     "cron": "scheduled",
@@ -88,6 +102,10 @@ CLASS_BY_SOURCE = {
 }
 CHATS = "interactive"
 SILENT = {"[SILENT]", "SILENT", "NO_REPLY", "NO REPLY"}
+#: The database's tasks that are turns of the conversation ("" is the plain turn), for this reader and
+#: the token page's: never an auxiliary call.
+CONVERSATION_TASKS = ("", "voice_chat")
+VOICE_TASKS = tuple(task for task in CONVERSATION_TASKS if task)
 #: The harness's session total holds the task-less rows and these tasks' rows.
 IN_TOTAL = ("cache_warm",)
 #: The words for the side-call rows' kinds on the count line; any other task is "other" (a task name
@@ -125,6 +143,49 @@ ONLY_FAILED_CALLS = (
 )
 #: A failed call attempt as the harness logs it (the line's day, nothing of its tail).
 FAILED_CALL = re.compile(r"^(\d{4}-\d\d-\d\d) \d\d:\d\d:\d\d,.*?API call failed \(attempt")
+
+
+def number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def too_many(*counts: Any) -> bool:
+    """Whether one of these recorded counts is a finite number too large to be a count of tokens."""
+    return any(number(v) and v > MOST_TOKENS and v != float("inf") for v in counts)
+
+
+def read_time(value: Any) -> float | None:
+    """A recorded time in seconds, or None: no number, or outside the years a time can be of."""
+    return float(value) if number(value) and _FROM <= value < _BEFORE else None
+
+
+@functools.lru_cache(maxsize=4096)
+def read_day(text: str) -> bool:
+    """Whether the text starts with a day (YYYY-MM-DD) of the calendar and of those years."""
+    try:
+        return FIRST_YEAR <= date.fromisoformat(text[:10]).year <= LAST_YEAR
+    except ValueError:
+        return False
+
+
+def _log_counts(*texts: str | None) -> list[int] | None:
+    """The numbers of a log line (None is 0), or None when one of them is too large to read."""
+    if any(len(text or "") > MOST_DIGITS for text in texts):
+        return None
+    counts = [int(text or 0) for text in texts]
+    return None if too_many(*counts) else counts
+
+
+def file_lines(path: Path, errors: str = "strict") -> list[str]:
+    """The lines of a `.jsonl` file: split at the line feed only, a trailing carriage return taken off.
+    (`str.splitlines` also splits at U+2028 and its kin, which JSON allows inside a text.)"""
+    with open(path, encoding="utf-8", errors=errors, newline="\n") as lines:
+        return [line.removesuffix("\n").removesuffix("\r") for line in lines]
+
+
+def job_name(title: Any) -> str:
+    """A scheduled job's name: its session's title before " · "; "(no name)" without a title in text."""
+    return (title if isinstance(title, str) else "").split(" · ")[0].strip() or "(no name)"
 
 
 def made_a_call(db_path: Path) -> bool | None:
@@ -182,14 +243,17 @@ def parse_log(logs: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, An
                     if not m:
                         continue
                     day, sid, n, model, inp, out, cr, w = m.groups()
+                    counts = _log_counts(n, inp, out, cr, w)
+                    if counts is None or not read_day(day):
+                        continue
                     key = (line[:23], sid, n, inp, out)
                     if key in seen:  # rotated logs can overlap
                         continue
                     seen.add(key)
                     calls.append(
-                        {"day": day, "sid": sid, "model": model, "prompt": int(inp)}
-                        | {"out": int(out), "cr": int(cr or 0), "w": int(w or 0)}
-                        | {"ts": line[:23], "n": int(n)}
+                        {"day": day, "sid": sid, "model": model, "prompt": counts[1]}
+                        | {"out": counts[2], "cr": counts[3], "w": counts[4]}
+                        | {"ts": line[:23], "n": counts[0]}
                     )
                 elif REVIEW_PROMPT in line:
                     m = REVIEW_TURN.match(line)
@@ -197,12 +261,15 @@ def parse_log(logs: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, An
                         turns.append({"ts": m[1], "sid": m[2], "model": m[3]})
                 elif "Background review complete" in line:
                     m = REVIEW_DONE.match(line)
-                    if m and (m[1], m[2]) not in seen:
+                    counts = _log_counts(*m.group(3, 4, 5, 6)) if m and read_day(m[1]) else None
+                    if m and counts is not None and (m[1], m[2]) not in seen:
                         seen.add((m[1], m[2]))
                         done.append(
-                            {"ts": m[1], "sid": m[2], "calls": int(m[3]), "input": int(m[4])}
-                            | {"output": int(m[5]), "cache_read": int(m[6]), "result": m[7]}
+                            {"ts": m[1], "sid": m[2], "calls": counts[0], "input": counts[1]}
+                            | {"output": counts[2], "cache_read": counts[3], "result": m[7]}
                         )
+    # The files are read newest first: a run that a rotation cut in two starts in the older one.
+    calls.sort(key=lambda c: (c["ts"], c["n"]))
     turns.sort(key=lambda t: t["ts"])
     used: set[int] = set()
     for review in sorted(done, key=lambda d: d["ts"]):
@@ -214,6 +281,20 @@ def parse_log(logs: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, An
         review["model"] = turns[open_turns[-1]]["model"] if open_turns else None
         used.update(open_turns[-1:])
     return calls, [r for r in done if r["sid"]], sum(1 for r in done if not r["sid"])
+
+
+STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+")
+
+
+def log_begins(logs: list[Path]) -> str | None:
+    """The earliest time a line of the logs starts with, whatever the line says (None: none does)."""
+    begins = []
+    for path in logs:
+        with open(path, errors="replace") as lines:
+            found = next((m[0] for line in lines if (m := STAMP.match(line))), None)
+            if found:
+                begins.append(found)
+    return min(begins, default=None)
 
 
 def silent(text: str | None) -> bool:
@@ -237,14 +318,15 @@ def share(total: int, weights: list[int]) -> list[int]:
 
 def _day(started: Any) -> str | None:
     """The local day of a session's `started_at` (seconds, or text a date can be read from)."""
-    if isinstance(started, (int, float)) and not isinstance(started, bool):
-        try:
-            return datetime.fromtimestamp(started).date().isoformat()
-        except (OverflowError, OSError, ValueError):
-            return None
-    if isinstance(started, str) and re.match(r"\d{4}-\d\d-\d\d", started):
+    if (t := read_time(started)) is not None:
+        return datetime.fromtimestamp(t).date().isoformat()
+    if isinstance(started, str) and re.match(r"\d{4}-\d\d-\d\d", started) and read_day(started):
         return started[:10]
     return None
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _columns(db: sqlite3.Connection, table: str) -> set[str]:
@@ -305,8 +387,9 @@ def make_runs(
             raise CostError("the database has no `sessions` table with `id` and `source`")
         wanted = [c if c in have else f"NULL AS {c}" for c in ("title", "model", "started_at")]
         sessions = {
-            r[0]: {"source": r[1], "title": r[2], "model": r[3], "day": _day(r[4])}
+            r[0]: {"source": _text(r[1]), "job": job_name(r[2]), "model": _text(r[3]), "day": _day(r[4])}
             for r in db.execute(f"SELECT id, source, {', '.join(wanted)} FROM sessions")  # noqa: S608
+            if isinstance(r[0], str)
         }
         last_reply: dict[str, str] = {}
         if {"session_id", "role", "content"} <= _columns(db, "messages"):
@@ -379,26 +462,51 @@ def make_runs(
         if (sid, model, day) in first_line:
             row["first_call"] = first_line[(sid, model, day)]
         if kind == "scheduled":
-            row["job"] = (sessions[sid]["title"] or "").split(" · ")[0].strip() or "(no name)"
+            row["job"] = sessions[sid]["job"]
             if sid in last_reply:
                 row["outcome"] = "nothing" if silent(last_reply[sid]) else "work"
         rows.append(row)
     called = {sid for sid, _model, _day in by_key}
+    # A voice turn is in the log as any other call. Its row in the database is read only for a session
+    # the log holds no call of: then it is that session's own calls, on the day the session started.
+    spoken = [r for r in aux_rows if r[1] in VOICE_TASKS]
+    aux_rows = [r for r in aux_rows if r[1] not in VOICE_TASKS]
+    voice: dict[tuple[str, str], list[int]] = collections.defaultdict(lambda: [0] * 5)
+    not_read = 0
+    for sid, _task, model, *counts in spoken:
+        s = sessions.get(sid)
+        if sid in called or s is None or not s["day"] or not days[0] <= s["day"] <= days[-1]:
+            continue
+        counts = [0 if value is None else value for value in counts]
+        if too_many(*counts) or not all(isinstance(v, int) for v in counts):
+            not_read += 1
+            continue
+        for i, value in enumerate(counts):
+            voice[(sid, _text(model) or "")][i] += value
+    for (sid, model), (n, inp, out, cr, cw) in sorted(voice.items()):
+        row = {"class": kind_of(sid), "model": model or None, "day": sessions[sid]["day"], "calls": n}
+        row |= {"usage": _usage(inp, cw, cr, out), "session": _key(sid)}
+        rows.append(row | ({"job": sessions[sid]["job"]} if row["class"] == "scheduled" else {}))
+    called_or_spoke = called | {sid for sid, _model in voice}
     for sid, s in sessions.items():
         # A session that called no model, inside the days the log covers: a run, at no cost.
-        if sid not in called and s["day"] and days[0] <= s["day"] <= days[-1]:
+        if sid not in called_or_spoke and s["day"] and days[0] <= s["day"] <= days[-1]:
             row = {"class": kind_of(sid), "model": s["model"], "day": s["day"], "calls": 0}
             row |= {"usage": _usage(0, 0, 0, 0), "in_harness_total": True, "session": _key(sid)}
             if row["class"] == "scheduled":
-                row["job"] = (s["title"] or "").split(" · ")[0].strip() or "(no name)"
+                row["job"] = s["job"]
             rows.append(row)
 
     # Auxiliary calls. Background reviews one line per logged review; the rest one per database row.
     aux: dict[tuple[str, str, str], list[int]] = collections.defaultdict(lambda: [0] * 5)
-    for sid, task, model, n, inp, out, cr, cw in aux_rows:
-        a = aux[(sid, task, model or "")]
-        for i, value in enumerate((n, inp, out, cr, cw)):
-            a[i] += value or 0
+    for sid, task, model, *counts in aux_rows:
+        counts = [0 if value is None else value for value in counts]
+        if not isinstance(sid, str) or too_many(*counts) or not all(isinstance(v, int) for v in counts):
+            not_read += 1
+            continue
+        a = aux[(sid, _text(task) or "(no name)", _text(model) or "")]
+        for i, value in enumerate(counts):
+            a[i] += value
     by_row: dict[tuple[str, str, str], list[dict[str, Any]]] = collections.defaultdict(list)
     for r in reviews:
         model = r["model"]
@@ -456,6 +564,9 @@ def make_runs(
         "method": "hermes-runs-v1",
         "from": days[0],
         "to": days[-1],
+        # when the log's earliest call was made: `merge` tells by it whether the log has rotated since
+        "first_call_at": min(c["ts"] for c in calls),
+        "log_begins_at": log_begins(logs),
         "calls": len(calls),
         "sessions_with_calls": len(called),
         "sources_counted_as_chats": chats,
@@ -467,6 +578,8 @@ def make_runs(
         "auxiliary_lines_from_database": from_database,
         "auxiliary_lines_from_database_by_task": by_task,
     }
+    if not_read:
+        coverage["auxiliary_rows_not_read"] = not_read
     return rows, coverage
 
 
@@ -619,6 +732,13 @@ def claude_code_runs(
     return rows, coverage, marks
 
 
+def _too_large(row: dict[str, Any]) -> bool:
+    """Whether a line of a runs file holds a count too large to read (an earlier version kept them)."""
+    usage = row.get("usage")
+    counts = usage.values() if isinstance(usage, dict) else ()
+    return too_many(row.get("calls"), row.get("largest_prompt"), *counts)
+
+
 def merge_sessions(
     old: list[dict[str, Any]], new: list[dict[str, Any]], marks: set[str], coverage: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -632,39 +752,218 @@ def merge_sessions(
     return sorted(kept + new, key=lambda row: row["day"])
 
 
+#: The day a line of the record that does not read was of, when its text still shows it.
+SHOWN_DAY = re.compile(r'"day"\s*:\s*"(\d{4}-\d\d-\d\d)"')
+
+
+def _is_day(value: Any) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _reads(row: Any) -> bool:
+    """Whether a line of the record says what every line says: its day, its class (and a scheduled one its
+    job) and its token counts, by their names and as numbers."""
+    if not isinstance(row, dict) or not _is_day(row.get("day")) or _too_large(row):
+        return False
+    kind, usage = row.get("class"), row.get("usage")
+    if not isinstance(kind, str) or not kind.strip() or not isinstance(usage, dict) or not usage:
+        return False
+    if kind == "scheduled" and not isinstance(row.get("job"), str):
+        return False
+    return all(name in _usage(0, 0, 0, 0) and (n is None or number(n)) for name, n in usage.items())
+
+
+def read_record(path: Path) -> tuple[list[dict[str, Any]], list[str | None]]:
+    """The cost record's lines, and for each line that does not read (`_reads`) its day, None when its text
+    shows none: counted as it stands, the day it was of would look cheaper than it was. `coverage.json`
+    beside it holds how many lines were written: each one gone since is a line that shows no day."""
+    rows: list[dict[str, Any]] = []
+    damaged: list[str | None] = []
+    for line in file_lines(path, errors="replace"):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if _reads(row):
+            rows.append(row)
+            continue
+        shown = SHOWN_DAY.search(line)
+        damaged.append(shown[1] if shown and _is_day(shown[1]) else None)
+    written = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        written = json.loads(path.with_name("coverage.json").read_text(encoding="utf-8")).get("lines")
+    if isinstance(written, int) and not isinstance(written, bool):
+        damaged += [None] * min(max(written - len(rows) - len(damaged), 0), written)
+    return rows, damaged
+
+
+def session_marks(db_path: Path) -> set[str] | None:
+    """The mark of every session the database holds now; None when it cannot be read."""
+    try:
+        db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return {_key(row[0]) for row in db.execute("SELECT id FROM sessions") if isinstance(row[0], str)}
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error):
+        return None
+
+
+REVIEW = "auxiliary: background_review"
+#: Classes whose run is one line on the day of its first call, also when it ran past midnight.
+WHOLE_RUNS = ("scheduled", "oneshot")
+
+
+def _run_of(row: dict[str, Any]) -> tuple[str, str, str]:
+    """What two readings of one run have in common: its session, class and model (a review's model comes
+    from a line of the log of its own, which one of the readings may not hold)."""
+    kind = str(row.get("class"))
+    return str(row.get("session")), kind, "" if kind == REVIEW else str(row.get("model"))
+
+
+def _calls(rows: list[dict[str, Any]]) -> int:
+    return sum(n for row in rows if isinstance(n := row.get("calls", 1), int))
+
+
+def _by_run(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    found: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        found.setdefault(_run_of(row), []).append(row)
+    return found
+
+
+def _fuller(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Two readings of the same day, neither whole: for each run the lines with more calls (the earlier
+    reading's on a tie). A line of no call says nothing of a session the other reading holds calls of."""
+    was, now = _by_run(old), _by_run(new)
+    busy = {key[:2] for side in (was, now) for key, rows in side.items() if _calls(rows)}
+    kept = []
+    for key in [*was, *(key for key in now if key not in was)]:
+        rows = max(was.get(key, []), now.get(key, []), key=_calls)
+        if _calls(rows) or key[:2] not in busy:
+            kept += rows
+    return kept
+
+
+def _fold(
+    kept: list[dict[str, Any]], new: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A scheduled or one-shot run that began before the log's first day and went on into it: what the log
+    still holds of it is not a run of that day. One line stays, on the day the run began, with the calls
+    of the fuller reading."""
+    held = {_run_of(row): n for n, row in enumerate(kept) if row.get("class") in WHOLE_RUNS}
+    begun = {key[:2]: kept[n]["day"] for key, n in held.items()}
+    kept, rest = list(kept), []
+    for row in new:
+        key = _run_of(row)
+        if row.get("class") not in WHOLE_RUNS or not isinstance(row.get("session"), str):
+            rest.append(row)
+        elif key in held:
+            if _calls([row]) > _calls([kept[held[key]]]):
+                kept[held[key]] = row | {"day": begun[key[:2]]}
+        elif key[:2] in begun:
+            if _calls([row]):  # the same run on another model
+                kept.append(row | {"day": begun[key[:2]]})
+        else:
+            rest.append(row)
+    return kept, rest
+
+
 def merge(
     old: list[dict[str, Any]],
     new: list[dict[str, Any]],
     coverage: dict[str, Any],
     old_coverage: dict[str, Any] | None = None,
+    damaged: list[str | None] | None = None,
+    present: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Lines of days before what the log now covers are kept; every later day is written afresh.
 
-    Build 54 (review H2): when the record kept from before ends more than a day before the log's first
-    day now, the days between were in no log `cost` read (the log rotated past them). They go into
-    `coverage["gaps"]` as [from, to], with the log's first day, which it holds only the end of; a gap
-    noted before is kept while it is before the log's first day. Readers count no gap day as a day."""
+    **The log's first day.** When the log's earliest call is later than the earliest the record ever read
+    (`first_call_at`), the log has rotated, and its first day may be cut. The fuller line of each run is
+    kept, never both. A record brought up to date after that day had ended holds it whole; else the day is
+    a gap, unless the record held nothing of it and the log goes back to before the last reading. A run
+    that began the day before stays one line, on that day (`_fold`).
+
+    **A session that is no longer in the database** (`present`: the marks of those that are; a person can
+    delete one) keeps its lines: its calls were made, and are now in the log only.
+
+    **Gaps** (build 54, review H2): `coverage["gaps"]` holds as [from, to] the days of which calls may be
+    missing. When the record ends before the log's first day, they are the days between, with the log's
+    first day (it holds only the end of it) and, when the record was last read on its own last day and the
+    log does not go back to then, that day too. So is the day of a line of the record that does not read
+    (`damaged`: its day, or None for a line that shows none, which makes every day kept a gap), unless the
+    log still holds the day whole. So is every day kept by a version before `first_call_at` was noted: it
+    wrote the log's first day afresh each time, also when the log had been cut. A gap noted before is kept
+    until a log holds its days again. Readers count no gap day as a day."""
     start = coverage["from"]
-    kept = [row for row in old if isinstance(row.get("day"), str) and row["day"] < start]
-    if kept:
-        coverage["from"] = min(row["day"] for row in kept)
-        coverage["kept_from_earlier_runs"] = len(kept)
     earlier = old_coverage if isinstance(old_coverage, dict) else {}
-    gaps = [
+    last, was_first, first = earlier.get("to"), earlier.get("first_call_at"), coverage.get("first_call_at")
+    old = [row for row in old if isinstance(row.get("day"), str)]
+    kept = [row for row in old if row["day"] < start]
+    same = [row for row in old if row["day"] == start]
+    gaps: list[list[str]] = []
+    if not isinstance(was_first, str) and old:
+        # a record written before this was noted: its first day from midnight, so what it holds is kept
+        was_first = min(row["day"] for row in old) + " 00:00:00,000"
+        if isinstance(first, str) and earlier.get("kept_from_earlier_runs"):
+            gaps.append([was_first[:10], start])
+    rotated = isinstance(first, str) and isinstance(was_first, str) and first > was_first
+    if rotated:
+        coverage["first_call_at"] = was_first
+    made = earlier.get("made") if isinstance(earlier.get("made"), str) else None
+    begins = coverage.get("log_begins_at")
+    #: the log goes back to before the record was last brought up to date: no call since then is lost
+    unbroken = made is not None and isinstance(begins, str) and begins[:16] < made
+
+    def ended(day: str) -> bool:
+        """Whether the record was last brought up to date after this day had ended."""
+        return (isinstance(last, str) and last > day) or (made is not None and made[:10] > day)
+
+    gaps += [
         [lo, min(hi, start)]
         for lo, hi in (g for g in earlier.get("gaps") or [] if isinstance(g, list) and len(g) == 2)
-        if isinstance(lo, str) and isinstance(hi, str) and lo < start
+        if isinstance(lo, str) and isinstance(hi, str) and (lo < start or (rotated and lo == start))
     ]
-    last = earlier.get("to")
+    if present is not None:
+        gone = [r for r in old if isinstance(r.get("session"), str) and r["session"] not in present]
+        new = new + [r for r in gone if r["day"] > start or (r["day"] == start and not rotated)]
+    if kept:
+        new = [row for row in new if row["day"] >= start]
+        kept, new = _fold(kept, new)
+        coverage["from"] = min(row["day"] for row in kept)
+        coverage["kept_from_earlier_runs"] = len(kept)
+    if rotated:
+        if same:
+            first_day = [row for row in new if row["day"] == start]
+            new = _fuller(same, first_day) + [row for row in new if row["day"] != start]
+        if not ended(start) and (same or not unbroken):
+            gaps.append([start, start])
     if kept and isinstance(last, str) and isinstance(start, str):
         try:
             after_last = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
         except ValueError:
             after_last = None
-        if after_last is not None and after_last < start:
+        if after_last is not None and last < start and made is not None and not ended(last) and not unbroken:
+            gaps.append([last, start])  # read in the middle of its last day; the log lost the rest
+        elif after_last is not None and after_last < start:
             gaps.append([after_last, start])
+    for day in damaged or []:
+        noted = earlier.get("from")
+        lo = day or (noted if _is_day(noted) else coverage["from"])
+        if rotated and lo <= start:
+            gaps.append([lo, day or start])
+            coverage["from"] = min(coverage["from"], lo)
     if gaps:
-        coverage["gaps"] = gaps
+        coverage["gaps"] = [gap for n, gap in enumerate(gaps) if gap not in gaps[:n]]
     return kept + new
 
 
@@ -702,7 +1001,7 @@ def section(
     then one line a day; one line when the record has no day in the period."""
     from . import receipt
 
-    cost = receipt._cost(folder, prices, until, days)
+    cost = receipt._cost(folder, prices, until, days, with_text=with_text)
     if cost is None:
         return []
     first = until - timedelta(days=days)
@@ -785,6 +1084,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     marks: set[str] | None = None
+    made = time.strftime("%Y-%m-%d %H:%M")  # before the log is read: a call after it is of the next reading
     try:
         if args.projects:
             rows, coverage, marks = claude_code_runs(args.projects, helper_usage=args.helper_usage)
@@ -797,25 +1097,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     own_folder(out.parent)
     os.makedirs(out, mode=0o700, exist_ok=True)
-    old = []
-    if (out / "runs.jsonl").is_file():
-        for line in (out / "runs.jsonl").read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                old.append(row)
+    old, damaged = read_record(out / "runs.jsonl") if (out / "runs.jsonl").is_file() else ([], [])
     old_coverage = None
     if marks is None:
         with contextlib.suppress(OSError, ValueError):
             old_coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     rows = (
-        merge(old, rows, coverage, old_coverage)
+        merge(old, rows, coverage, old_coverage, damaged, session_marks(db))
         if marks is None
         else merge_sessions(old, rows, marks, coverage)
     )
-    coverage["made"] = time.strftime("%Y-%m-%d %H:%M")
+    coverage["lines"] = len(rows)
+    coverage["made"] = made
     for name, text in (
         ("runs.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)),
         ("coverage.json", json.dumps(coverage, indent=2, sort_keys=True) + "\n"),
@@ -824,6 +1117,18 @@ def main(argv: list[str] | None = None) -> int:
         tmp.write_text(text, encoding="utf-8")
         os.chmod(tmp, 0o600)
         os.replace(tmp, out / name)
+    if damaged:
+        one = len(damaged) == 1
+        print(
+            f"{len(damaged):,} line{'' if one else 's'} of the cost record did not read, or "
+            f"{'is' if one else 'are'} gone, and {'is' if one else 'are'} left out"
+            + (
+                ": the days written afresh from the log are whole again; any other day "
+                f"{'it' if one else 'they'} may be of is counted by `saved` in no window."
+                if marks is None
+                else "; the sessions whose files are still there are written afresh."
+            )
+        )
     if marks is not None:
         left = coverage["helper_files_not_read"]
         print(

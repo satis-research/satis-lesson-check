@@ -24,6 +24,10 @@ OUTCOMES = ("work", "nothing")
 MIN_RUNS_A_SIDE = 3
 
 
+#: A count above this is no count of tokens or calls.
+MOST = 10**15
+
+
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 
 
@@ -31,23 +35,28 @@ class CostLedgerError(ValueError):
     """A runs file that cannot be read; the message names the line and the field."""
 
 
-def read_runs(path: Path) -> list[dict[str, Any]]:
-    """The runs of one file. Only the members named in the module's text are kept."""
+def read_runs(path: Path, unread: list[int] | None = None) -> list[dict[str, Any]]:
+    """The runs of one file. Only the members named in the module's text are kept. With `unread`, the
+    number of each line that is no JSON object is added to it and the line is left out; without it, such
+    a line is refused."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise CostLedgerError(f"{path}: cannot be read ({error})") from None
     runs = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         where = f"{path}, line {number}"
         try:
             row = json.loads(line)
         except ValueError:
-            raise CostLedgerError(f"{where}: not a JSON object") from None
+            row = None
         if not isinstance(row, dict):
-            raise CostLedgerError(f"{where}: not a JSON object")
+            if unread is None:
+                raise CostLedgerError(f"{where}: not a JSON object")
+            unread.append(number)
+            continue
         kind = row.get("class")
         if not isinstance(kind, str) or not kind.strip():
             raise CostLedgerError(f'{where}: needs `class`, the class of call (for example "scheduled")')
@@ -75,6 +84,8 @@ def read_runs(path: Path) -> list[dict[str, Any]]:
             usage = tokens({name: count for name, count in row["usage"].items() if count is not None})
         except TokenCostError as error:
             raise CostLedgerError(f"{where}: {error}") from None
+        if max(calls, largest or 0, *usage.values()) > MOST:
+            raise CostLedgerError(f"{where}: holds a count above {MOST:,}")
         runs.append(
             {
                 "class": kind.strip(),
@@ -86,6 +97,7 @@ def read_runs(path: Path) -> list[dict[str, Any]]:
                 "in_harness_total": counted,
                 "day": day,
                 "largest_prompt": largest,
+                "session": row["session"] if isinstance(row.get("session"), str) else None,
             }
         )
     if not runs:

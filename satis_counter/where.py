@@ -20,9 +20,10 @@ its tokens a day; no name), and the page says what changed since the last record
 
 The page: who is refused by their plan now, what keeps retrying against that plan (task-board tasks
 started again and again, live jobs), one sentence to say to whoever runs the machine and the exact
-commands for that person; the tokens a day per plan over the last 3 days, split by who asked for
-them (you typing, handed on, scheduled, on its own); what could be cut (a job that does not run daily
-is said per run); a few words. `--all` adds the rest.
+commands for that person (a job is named for pausing only when the record ties it to the refusal); the
+tokens a day per plan over the last 3 days, split by who asked for them (you typing, handed on,
+scheduled, on its own); what could be cut (a job that does not run daily is said per run); a few words.
+`--all` adds the rest.
 
 A pre-check is offered for a job that was mostly silent over the window and whose silent runs, at least
 three in the last 14 days, called only tools that read (`where_quiet`; the names of the tools, never
@@ -35,7 +36,8 @@ is past, within 14 days or later; the date itself only with `--with-text`.
 
 Job names, profile names and task ids not of the harness's shape are your words: they are printed only
 with `--with-text`. No path, title, prompt or reply is printed; a model name only as the per-fire file
-records the model a job ran on.
+records the model a job ran on. A plan, a session source and a task are printed as the agent recorded them
+only in the shape of a plain name (`where_read.Labels`); any other is `plan 1`, `source 1`, `task 1`.
 """
 
 from __future__ import annotations
@@ -90,8 +92,14 @@ CUTS = 3
 CUT_DAYS = 3
 #: About zero: under 1% of the home's own tokens a day over those days. No cut is offered under it.
 CUT_FLOOR = 0.01
-#: Under the jobs of an agent refused now that the page names no command for.
+#: Under the jobs of an agent refused now that the record does not tie to the refusal (`tied_jobs`).
 NO_PAUSE = "Whether {which} ran into the plan is not known, so no command to pause {them} is printed."
+#: In place of the jobs: every refused call was a chat's or its helper's, and no task was refused.
+OTHER_WORK = (
+    "The refused calls came from other work of this agent (chats, helpers): nothing scheduled keeps retrying."
+)
+#: Above the jobs: a refused call has no session tag and no job is tied. `{calls}`: "" or "for N of the M ".
+NO_SESSION = "Which of its work was refused is not known{calls} (the log names no session)."
 #: At most this many live jobs are named for each agent refused now.
 FIRING = 3
 #: Pausing a job: the harness's own command, with the job's exact id (see `where_read`'s note);
@@ -133,6 +141,13 @@ DATES_SAID = {
     "later": "Its instructions name dates{latest}: if they say when it should stay silent, that rule can be "
     "the pre-check, with no model.",
 }
+#: The same under a trade: no pre-check is proposed there, so the sentence does not speak of silence.
+TRADE_DATES_SAID = {
+    "past": "Its instructions name dates, all past{latest}: check that the job is still wanted.",
+    "soon": "Its instructions name a date in the next 14 days{latest}: if the job ends then, a smaller model "
+    "saves little.",
+    "later": "Its instructions name dates{latest}.",
+}
 #: Under the first cut that suggests a pre-check (once only): try it in shadow first. The sentence
 #: (what a pre-check is, as the harness's cron docs define it, and the command that writes one), wrapped
 #: to the page's width; then the command a person runs first (`wrap`, as the counter's guide says),
@@ -167,12 +182,16 @@ class WhereError(ValueError):
 # --- Reading -------------------------------------------------------------------------------------------
 
 
+def homes_of(args: argparse.Namespace) -> list[str]:
+    """The Hermes homes to read, for both readers: ~/.hermes when nothing was named."""
+    return args.home or ([] if args.state_db or args.runs else ["~/.hermes"])
+
+
 def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list[dict[str, Any]], int]:
     """Every profile asked for, read or with the reason it was not; and how many were reached twice."""
     # (name, folder, database, the profile as the harness's command names it: "" the home's own)
     places: list[tuple[str, Path, Path, str | None, Path | None]] = []
-    homes = args.home or ([] if args.state_db or args.runs else ["~/.hermes"])
-    for home in homes:
+    for home in homes_of(args):
         home = Path(home).expanduser()
         if not home.is_dir():
             raise WhereError("--home is not a folder (the default is ~/.hermes; give your Hermes home)")
@@ -210,13 +229,16 @@ def read_boards(
     args: argparse.Namespace, profiles: list[dict[str, Any]], start_ts: float, end_ts: float
 ) -> dict[str, Any] | None:
     """The task board of each home (and a `kanban.db` in a profile's folder), read-only; None without
-    --home. A run's agent: the profile of the same home its `profile` names, else None. A problem is
-    (the profile whose folder holds the file, or None for the home's own file; the reason)."""
-    if not args.home:
+    a home. A run's agent: the profile of the same home its `profile` names, else None. A problem is
+    (the profile whose folder holds the file, or None for the home's own file; the reason). The runs go
+    back a day more than the page, so that they hold the last 24 hours whatever `--days` is."""
+    homes = homes_of(args)
+    if not homes:
         return None
+    since = min(start_ts, time.time()) - RECENT
     board: dict[str, Any] = {"runs": [], "files": 0, "problems": [], "named": 0, "skipped": 0}
     seen: set[Path] = set()
-    for home in args.home:
+    for home in homes:
         home = _resolved(Path(home).expanduser())
         mine = [p for p in profiles if p.get("home") == home]
         files = [(home / rd.BOARD, None)]
@@ -230,7 +252,7 @@ def read_boards(
             if key in seen:
                 continue
             seen.add(key)
-            got = rd.read_board(path, start_ts, end_ts, own=owner["name"] if owner else None)
+            got = rd.read_board(path, since, end_ts, own=owner["name"] if owner else None)
             if got["problem"] is not None:
                 board["problems"].append((owner, got["problem"]))
                 continue
@@ -276,13 +298,17 @@ def daily(j: dict[str, Any], w: dict[str, Any]) -> bool:
     return ran_days(j, w) >= min(DAILY_DAYS, calendar_days(w))
 
 
+def in_last_day(w: dict[str, Any], t: float) -> bool:
+    """Whether `t` is in the last 24 hours: from 24 hours before the page's "now", up to and without it."""
+    return w["now"] - RECENT <= t < w["now"]
+
+
 def refused_lately(found: rd.Found) -> set[int]:
     """The profiles (by `id`) with a refused call in the last 24 hours."""
-    now = found.w["now"]
     return {
         id(p)
         for p in found.read + found.bad
-        if p["refusals"] and any(now - RECENT <= t <= now for t, _plan in p["refusals"])
+        if p["refusals"] and any(in_last_day(found.w, t) for t, _plan, _tag in p["refusals"])
     }
 
 
@@ -510,7 +536,7 @@ def _cuts(
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
             "takes": takes,  # the page's words for it, a day or a run
         }
-        said = dates_said(found, j)
+        said = dates_said(found, j, trade=True)
         text = (
             f"A trade, not a saving: {found_job(found, j)}, the largest routine job, {takes}"
             f"{f' on {model}' if model else ''}. {cost_said(part)}{f'{said} ' if said else ''}"
@@ -556,14 +582,14 @@ def shadow_refuses(found: rd.Found, j: dict[str, Any]) -> tuple[str, str] | None
     return None
 
 
-def dates_said(found: rd.Found, j: dict[str, Any]) -> str:
-    """The sentence of a cut whose job's instructions name dates, else ""; the latest date itself only
-    with --with-text."""
+def dates_said(found: rd.Found, j: dict[str, Any], *, trade: bool = False) -> str:
+    """The sentence of a cut (or a trade) whose job's instructions name dates, else ""; the latest date
+    itself only with --with-text."""
     said = dates.named_as(j["latest_date"], found.w["end"])
     if said is None:
         return ""
     latest = f" (the latest {j['latest_date'].isoformat()})" if found.args.with_text else ""
-    return DATES_SAID[said].format(latest=latest)
+    return (TRADE_DATES_SAID if trade else DATES_SAID)[said].format(latest=latest)
 
 
 def spoke_said(found: rd.Found, item: dict[str, Any]) -> str:
@@ -602,8 +628,8 @@ def recent_refusals(found: rd.Found) -> list[tuple[dict[str, Any], str, int, flo
         if p["refusals"] is None:
             continue
         by_plan: dict[str, list[float]] = collections.defaultdict(list)
-        for t, plan in p["refusals"]:
-            if now - RECENT <= t <= now:
+        for t, plan, _tag in p["refusals"]:
+            if in_last_day(found.w, t):
                 by_plan[plan].append(t)
         for plan, stamps in by_plan.items():
             recent.append((p, plan, len(stamps), now - max(stamps)))
@@ -617,10 +643,9 @@ def board_starts(found: rd.Found, p: dict[str, Any]) -> list[tuple[str, int, int
     board = found.w.get("board")
     if not board:
         return []
-    now = found.w["now"]
     by: dict[str, list[tuple[float, bool]]] = collections.defaultdict(list)
     for run in board["runs"]:
-        if run["agent"] is p and now - RECENT <= run["t"] <= now:
+        if run["agent"] is p and in_last_day(found.w, run["t"]):
             by[run["task"]].append((run["t"], run["refused"]))
     out = []
     for task, runs in by.items():
@@ -630,20 +655,95 @@ def board_starts(found: rd.Found, p: dict[str, Any]) -> list[tuple[str, int, int
     return sorted(out, key=lambda item: (-item[2], item[0]))
 
 
-def fired_jobs(found: rd.Found, p: dict[str, Any]) -> tuple[list[tuple[dict[str, Any], int, int]], bool]:
-    """The live jobs of a profile that fired in the last 24 hours: (job, fires, failed fires), the ones
-    with failed fires only when the per-fire file shows any, most first; and whether it did."""
-    now, fired = found.w["now"], []
-    for j in found.jobs:
-        if j["profile"] is not p or j["status"] != "live":
+def last_day(found: rd.Found, p: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A profile and its jobs, holding at least the last 24 hours: as the page has them, or read again from
+    then when the page's own days start later (`--days 1`)."""
+    since = found.w["now"] - RECENT
+    if p["problem"] is None and since < found.w["start_ts"]:
+        if "last_day" not in p:
+            again = rd.new_profile(p["name"], p["folder"], p["db"])
+            rd.read_db(again, since, found.w["end_ts"])
+            if again["problem"] is None:
+                again["jobs"] = p["jobs"]
+                rd.read_fires(again, since, found.w["end_ts"])
+                if again["fires"] is None:
+                    rd.read_replies(again)
+            p["last_day"] = again
+        if p["last_day"]["problem"] is None:
+            return p["last_day"], rd.jobs_of(p["last_day"], found.w)
+    return p, [j for j in found.jobs if j["profile"] is p]
+
+
+def failed_on(
+    p: dict[str, Any], j: dict[str, Any], w: dict[str, Any], calls: list[tuple[float, str]]
+) -> bool:
+    """Whether one of these refused `calls` (time, plan) was made while a run of the job that failed in the
+    last 24 hours was going, on the plan the run was billed to. A run that does not say how long it took
+    has no such time: a refusal hours before or after it is no sign. The run's plan: by the rows of the run's
+    own sessions, or for a run with none by those of the job's other runs. A run whose rows (or, with
+    none, whose job's rows) name several plans is a doubt and gives none."""
+    runs = sorted(j["runs"], key=lambda f: f["t"])
+    if not any(f["outcome"] == "failed" and in_last_day(w, f["t"]) for f in runs):
+        return False
+    billed: dict[str, set[str]] = collections.defaultdict(set)
+    for r in p["rows"]:
+        if p["job_of"].get(r["sid"]) == j["id"] and r["task"] in rd.CONVERSATION_TASKS and r["plan"].strip():
+            billed[p["root_of"][r["sid"]]].add(r["plan"].strip())
+    for f, roots in zip(runs, quiet.pair(runs, p["runs"].get(j["id"], {})), strict=True):
+        if f["outcome"] != "failed" or not in_last_day(w, f["t"]):
             continue
-        runs = [r for r in j["runs"] if now - RECENT <= r["t"] <= now]
-        if runs:
+        plans = set().union(*(billed.get(root, set()) for root in roots)) or set().union(*billed.values())
+        during = quiet.fits(f)
+        if len(plans) == 1 and during is not None:
+            since, before = during
+            if any(since <= t <= before and plan in plans for t, plan in calls):
+                return True
+    return False
+
+
+def tied_jobs(found: rd.Found, p: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The live jobs of agent `p` that the record ties to a refusal of the last 24 hours by a plan that
+    refuses it now, and whose each of those refused calls was (`rd.whose`). A job is tied when a refused
+    call was made in one of its runs; or when a refused call that the log ties to no session on record was
+    made during one of its runs that failed, on that run's plan (`failed_on`). That a job ran is no tie:
+    pausing the wrong one stops useful work."""
+    if p["problem"] is not None:
+        return [], []
+    plans = {plan for q, plan, _n, since in recent_refusals(found) if q is p and since < NOW}
+    seen, jobs = last_day(found, p)
+    calls = [
+        (t, plan.strip(), *rd.whose(seen, tag))
+        for t, plan, tag in p["refusals"]
+        if plan in plans and in_last_day(found.w, t)
+    ]
+    owners = {job for _t, _plan, _kind, job in calls if job is not None}
+    loose = [(t, plan) for t, plan, kind, _job in calls if kind in (rd.NO_TAG, rd.NOT_KNOWN)]
+    tied = [
+        j for j in jobs if j["status"] == "live" and (j["id"] in owners or failed_on(seen, j, found.w, loose))
+    ]
+    return tied, [kind for _t, _plan, kind, _job in calls]
+
+
+def fired_jobs(
+    found: rd.Found, p: dict[str, Any], tied: list[dict[str, Any]]
+) -> tuple[list[tuple[dict[str, Any], int, int]], bool]:
+    """The live jobs of a profile that fired in the last 24 hours: (job, fires, failed fires), most first;
+    only the ones with failed fires when the per-fire file shows any and every tied job is one of them;
+    and whether that is so. The `tied` jobs come first, also one whose run is not counted in these hours."""
+    ids = {j["id"] for j in tied}
+    fired = []
+    for j in last_day(found, p)[1]:
+        if j["status"] != "live":
+            continue
+        runs = [r for r in j["runs"] if in_last_day(found.w, r["t"])]
+        if runs or j["id"] in ids:
             fired.append((j, len(runs), sum(1 for r in runs if r["outcome"] == "failed")))
     failing = [item for item in fired if item[2]]
-    if failing:
-        return sorted(failing, key=lambda item: (-item[2], -item[1], item[0]["id"])), True
-    return sorted(fired, key=lambda item: (-item[1], item[0]["id"])), False
+    if failing and ids <= {j["id"] for j, _n, _bad in failing}:
+        order = sorted(failing, key=lambda item: (-item[2], -item[1], item[0]["id"]))
+    else:
+        failing, order = [], sorted(fired, key=lambda item: (-item[1], item[0]["id"]))
+    return sorted(order, key=lambda item: item[0]["id"] not in ids), bool(failing)
 
 
 def shadow_hint(job: str) -> list[str]:
@@ -824,7 +924,6 @@ class Page:
         self.cut_jobs: list[dict[str, Any]] = []  # the job of each cut, in the cuts' order
         self.previous: dict[str, Any] | str | None = None  # the record of the last page (--dir)
         self.cuts_shown = CUTS
-        self.passed: set[int] | None = None  # the jobs whose pre-check cut passed the replay (`may_pause`)
 
     def lines(self) -> list[str]:
         w, f = self.w, self.found
@@ -872,8 +971,11 @@ class Page:
         out = []
         told: set[int] = set()
         for p, plan, n, since in refused[:SHOWN]:
+            on = self.found.plan_label(rd.plan_name(plan)).removeprefix(
+                "plan "
+            )  # "plan 1", not "plan plan 1"
             out += wrapped(
-                f"Refused now: {agent(p, self.text)} on plan {plan}: {refused_calls(n)} in the last "
+                f"Refused now: {agent(p, self.text)} on plan {on}: {refused_calls(n)} in the last "
                 f"24 hours, latest {ago(since)}.",
                 "",
                 "  ",
@@ -900,14 +1002,19 @@ class Page:
 
     def firing(self, p: dict[str, Any]) -> list[str]:
         """What keeps retrying against a refused agent's plan: its task-board tasks with refused starts
-        and its live jobs that fired in the last 24 hours; whom to tell and the commands for them."""
+        and its live jobs that fired in the last 24 hours; whom to tell and the commands for them, for a
+        job only when the record ties it to the refusal (`tied_jobs`)."""
         f = self.found
         tasks = board_starts(f, p)
         jobs: list[tuple[dict[str, Any], int, int]] = []
         failed = False
+        tied, whose = tied_jobs(f, p)
+        if whose and not tasks and not tied and set(whose) == {rd.OF_CHAT}:
+            return wrapped(OTHER_WORK, "  ", "    ")
         if p["problem"] is None:
-            jobs, failed = fired_jobs(f, p)
-            self.named.update(id(j) for j, _n, _bad in jobs)
+            jobs, failed = fired_jobs(f, p, tied)
+            ids = {j["id"] for j, _n, _bad in jobs}
+            self.named.update(id(j) for j in f.jobs if j["profile"] is p and j["id"] in ids)
         board: list[str] = []
         if tasks:
             k, starts = len(tasks), sum(item[1] for item in tasks)
@@ -933,12 +1040,20 @@ class Page:
                 parts = [f"{job_label(j, self.text)} ({bad:,} of {n:,} runs failed)" for j, n, bad in shown]
                 head = "Scheduled jobs that failed in the last 24 hours:"
             else:
-                parts = [f"{job_label(j, self.text)} ({n:,} run{'s' * (n != 1)})" for j, n, _bad in shown]
+                parts = [
+                    f"{job_label(j, self.text)} "
+                    f"({f'{n:,} run' + 's' * (n != 1) if n else 'no run counted in these hours'})"
+                    for j, n, _bad in shown
+                ]
                 head = "Scheduled jobs that ran in the last 24 hours:"
             more = f" and {len(jobs) - FIRING} more" if len(jobs) > FIRING else ""
             said = wrapped(f"{head} {', '.join(parts)}{more}.", "  ", "    ")
         failed_runs = sum(bad for _j, _n, bad in jobs)
         out = [*said, *board] if failed and failed_runs > sum(item[2] for item in tasks) else [*board, *said]
+        unnamed = whose.count(rd.NO_TAG) if not tasks and not tied else 0
+        if unnamed:
+            calls = "" if unnamed == len(whose) else f" for {unnamed:,} of the {len(whose):,} refused calls"
+            out = [*wrapped(NO_SESSION.format(calls=calls), "  ", "    "), *out]
         if not tasks and not jobs:
             if p["problem"] is None:
                 board_read = bool(self.w.get("board") and self.w["board"]["files"])
@@ -949,12 +1064,12 @@ class Page:
                     else "  None of its live scheduled jobs ran in the last 24 hours."
                 )
             return out
-        # A job is named for pausing only when its runs are ones the page would skip anyway: that it ran is no
-        # sign that it ran into the plan, and pausing the wrong job stops useful work.
-        stoppable = [item for item in jobs if self.may_pause(item[0])]
+        tied_ids = {j["id"] for j in tied}
+        stoppable = [item for item in jobs if item[0]["id"] in tied_ids]
         if tasks or stoppable:
             out += self.remedy(p, tasks, stoppable, every=len(stoppable) == len(jobs))
-        if left := len(jobs) - len(stoppable):
+        left = len(jobs) - len(stoppable)
+        if left and not unnamed:  # the line above them says it already
             which = "this job" if len(jobs) == 1 else "these jobs" if left == len(jobs) else "the other jobs"
             them = "it" if len(jobs) == 1 else "them"
             out += wrapped(NO_PAUSE.format(which=which, them=them), "  ", "    ")
@@ -978,14 +1093,6 @@ class Page:
             )
             out += [f"    {c}" for c in undo]
         return out
-
-    def may_pause(self, j: dict[str, Any]) -> bool:
-        """Whether the page may print a command that pauses this job: only when it is a pre-check cut that
-        passed the replay (`where_quiet`)."""
-        if self.passed is None:
-            got = _cuts(self.found, frozenset())
-            self.passed = {id(item["job"]) for item, _text in got if item["replay"] is not None}
-        return id(j) in self.passed
 
     def remedy(
         self,
@@ -1039,7 +1146,7 @@ class Page:
             set(f.plans) | set(late),
             key=lambda n: (-sum(late.get(n, empty).values()), -sum(f.plans.get(n, empty).values()), n),
         )
-        plans = [(n, late.get(n, empty), f.plans.get(n, empty)) for n in names]
+        plans = [(f.plan_label(n), late.get(n, empty), f.plans.get(n, empty)) for n in names]
         if len(plans) > MAX_PLANS:
             last: collections.Counter = collections.Counter()
             every: collections.Counter = collections.Counter()
@@ -1057,10 +1164,9 @@ class Page:
         body = []
         for name, counts, whole in rows:
             spent = sum(counts.values())
-            label = name if len(name) <= 22 else f"{name[:10]}~{name[-11:]}"
             body.append(
                 [
-                    label,
+                    rd.cut(name),
                     short(spent / days) if days > 0 else "0",
                     pct(spent, total_late) if spent else "-",
                     *(short(counts[c] / days) if days > 0 else "0" for c in rd.COLUMNS),
@@ -1078,6 +1184,8 @@ class Page:
                 ["plan", "a day", "share", *(HEADS[c] for c in rd.COLUMNS), f"all {self.w['days']} days"],
                 body,
             )
+        if f.plan_label.aliased:
+            out.append("  Plan 1, 2, ...: a recorded name that could be private; --with-text prints it.")
         out += wrapped(
             "Handed on: work one agent handed to another (the task board, helpers). On its own: work an "
             "agent "
@@ -1221,7 +1329,6 @@ class Page:
         self.lines()  # fills `self.named`, as the page does
         quiet.attach(self.found)
         f, w, text = self.found, self.w, self.text
-        now = w["now"]
 
         def named(out: dict[str, Any], j: dict[str, Any]) -> dict[str, Any]:
             if text and j["name"]:
@@ -1232,7 +1339,7 @@ class Page:
         for name in sorted(f.plans, key=lambda n: (-sum(f.plans[n].values()), n)):
             counts = f.plans[name]
             by_kind.append(
-                {"plan": name}
+                {"plan": f.plan_label(name)}
                 | {c_name: round(counts[c]) for c_name, c in zip(KIND_KEYS, rd.COLUMNS, strict=True)}
                 | {"total": round(sum(counts.values()))}
             )
@@ -1250,7 +1357,7 @@ class Page:
                 "jobs_file": p["jobs"] is not None,
                 "refused_24h": None
                 if p["refusals"] is None
-                else sum(1 for t, _plan in p["refusals"] if now - RECENT <= t <= now),
+                else sum(1 for t, _plan, _tag in p["refusals"] if in_last_day(w, t)),
                 "refused_in_log": None if p["refusals"] is None else len(p["refusals"]),
             }
             if text:
@@ -1288,12 +1395,12 @@ class Page:
             now_refused = since < NOW
             only_failed, jobs = False, []
             if now_refused and p["problem"] is None:
-                fired, only_failed = fired_jobs(f, p)
+                fired, only_failed = fired_jobs(f, p, tied_jobs(f, p)[0])
                 jobs = [named({"job": j["id"][:8], "runs": runs, "failed": bad}, j) for j, runs, bad in fired]
             refused_out.append(
                 {
                     "agent": p["number"],
-                    "plan": plan,
+                    "plan": f.plan_label(rd.plan_name(plan)),
                     "calls_24h": n,
                     "last_seconds_ago": round(since),
                     "refused_now": now_refused,
@@ -1388,7 +1495,7 @@ class Page:
             if p["refusals"] is None:
                 out.append("    no log: refusals not known")
             else:
-                recent = sum(1 for t, _plan in p["refusals"] if w["now"] - RECENT <= t <= w["now"])
+                recent = sum(1 for t, _plan, _tag in p["refusals"] if in_last_day(w, t))
                 out.append(
                     f"    refused calls in the log: {recent:,} in the last 24 hours, "
                     f"{len(p['refusals']):,} in all the log holds"
@@ -1422,7 +1529,7 @@ class Page:
         board = self.w.get("board")
         if board is not None:
             if board["files"]:
-                n, runs = board["files"], board["runs"]
+                n, runs = board["files"], [r for r in board["runs"] if r["t"] >= w["start_ts"]]
                 line = (
                     f"  task board: read ({n} file{'s' * (n != 1)}); {len(runs):,} starts in these days, "
                     f"{sum(1 for r in runs if r['refused']):,} of them refused"
@@ -1445,8 +1552,7 @@ class Page:
         board, f = self.w.get("board"), self.found
         if not board or not board["files"]:
             return []
-        now = self.w["now"]
-        late = [r for r in board["runs"] if now - RECENT <= r["t"] <= now and r["refused"]]
+        late = [r for r in board["runs"] if in_last_day(self.w, r["t"]) and r["refused"]]
         out = ["Task board, the last 24 hours (tasks with a refused start):"]
         who = {id(r["agent"]): r["agent"] for r in late if r["agent"] is not None}
         for p in sorted(who.values(), key=lambda p: p["number"]):
@@ -1487,10 +1593,10 @@ class Page:
             for r in p["rows"]:
                 counts[rd.column(p, r)] += rd.tokens(r)
                 if r["task"] in rd.CONVERSATION_TASKS:
-                    source = p["sessions"].get(r["sid"], {}).get("source") or "not recorded"
+                    source = f.source_label(rd.source_name(p, r))
                     sources[f"{HEADS[rd.column(p, r)]}: {source}"] += rd.tokens(r)
                 else:
-                    tasks[r["task"]] += rd.tokens(r)
+                    tasks[f.task_label(r["task"].strip())] += rd.tokens(r)
             whole = sum(counts.values())
             body.append([agent(p, self.text), *(short(counts[c]) for c in rd.COLUMNS), short(whole)])
             body[-1].append(pct(whole, f.total))
@@ -1504,6 +1610,10 @@ class Page:
             out.append("On its own, by task (each counted once, in the on its own column):")
             for name, t in sorted(tasks.items(), key=lambda item: (-item[1], item[0])):
                 out.append(f"  {name}: {short(t)}")
+        if f.source_label.aliased or f.task_label.aliased:
+            out.append(
+                "  Source 1, task 1, ...: recorded names that could be private; --with-text prints them."
+            )
         return out
 
     def all_jobs(self) -> list[str]:
@@ -1721,7 +1831,8 @@ class Page:
             by: dict[str, int] = collections.Counter()
             for r in rows:
                 by[r["class"]] += sum(int(r["usage"].get(k, 0)) for k in rd.USAGE)
-            parts = ", ".join(f"{k} {short(v)}" for k, v in sorted(by.items(), key=lambda kv: -kv[1]))
+            largest = sorted(by.items(), key=lambda kv: -kv[1])
+            parts = ", ".join(f"{self.run_class(k)} {short(v)}" for k, v in largest)
             line = f"runs file {number}: {len(rows):,} lines in these days; {parts or 'no tokens'}"
             if got["skipped"]:
                 line += f"; {got['skipped']:,} lines did not read"
@@ -1731,6 +1842,12 @@ class Page:
                 quiet = sum(1 for r in ended if r["outcome"] == "nothing")
                 out.append(f"    scheduled lines that ended with nothing: {quiet:,} of {len(ended):,}")
         return out
+
+    def run_class(self, kind: str) -> str:
+        """A class of call of a runs file, its task by the page's rule for a recorded label."""
+        if kind.startswith(rd.AUXILIARY):
+            return f"{rd.AUXILIARY} {self.found.task_label(kind.removeprefix(rd.AUXILIARY).strip())}"
+        return rd.receipt_class(kind, self.text)
 
     def all_words(self) -> list[str]:
         out = ["Words:"]
@@ -1834,7 +1951,10 @@ def window(args: argparse.Namespace) -> dict[str, Any]:
     except (OverflowError, ValueError, OSError):
         raise WhereError("--to and --days give days outside the calendar") from None
     if args.since:
-        args.since = _date(args.since, "--since").isoformat()
+        since = _date(args.since, "--since")
+        if not start <= since <= end:
+            raise WhereError(f"--since must be a day of this page ({start} to {end})")
+        args.since = since.isoformat()
     return {
         "start": start,
         "end": end,

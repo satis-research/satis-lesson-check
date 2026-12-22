@@ -290,11 +290,20 @@ What to know about it:
   with status 2; nothing is read or written.
 - The files hold counts, model names and the names of your scheduled jobs, no message or reply. Job
   names are your words: the receipt prints them only with `--with-text` and never in `--json`.
+  `cost/runs.jsonl` also keeps the name of each background task as the agent recorded it, and stays on
+  your machine. The receipt names the tasks it knows (background review, cache refresh, summary, title,
+  this add-on's check); all others are one line, `auxiliary: other`, on the page and in `--json`, unless
+  you add `--with-text`.
 - A call's time and model are written only in the agent's log, and logs rotate. The file covers the
   days the log still holds; run the command nightly (after the counter, in the same cron line) and it
-  keeps the days already counted. Days the log had rotated past between two runs are named in
+  keeps the days already counted, and the calls of the log's first day that an earlier run read before
+  the log rotated. Days the log had rotated past between two runs, or past a part of, are named in
   `coverage.json` under `gaps` (with the log's first day after them, which it holds only a part of), and
   `saved` counts none of them.
+- While a line of the cost record does not read, `saved` counts no saving, and the receipt says how many
+  such lines it left out. Run `satis_counter.cost` again: it writes the days the log still holds afresh
+  and names any other day the line may be of under `gaps`. Do not delete the line by hand: its day would
+  then read as one that cost less.
 - It reads the log lines of the harness version named under "What it needs" on [`check.md`](check.md). If another version writes
   them differently it says so and writes nothing. On an agent that has made no model call yet it says
   "the agent has made no model call yet: nothing to count" and writes nothing.
@@ -403,8 +412,9 @@ line says the mean moves with that count (a short window).
 A job with no run under its name on 3 or more after days, while a job name new since the change is
 in the record, is not counted: it may have been renamed (jobs are matched by name), so record the
 change again under the new name. A job you noted `stopped` beside the page's forecast for a
-pre-check or a smaller model gets one line saying the forecast was for that cut, not for stopping. A day in the record's `gaps` is in neither window,
-and the page names those days.
+pre-check or a smaller model gets one line saying the forecast was for that cut, not for stopping. A day in the record's `gaps` (its log was
+gone in whole or in part, or a line of it did not read) is in neither window, and the page names those days. Nor is a day on which the job ran and used no tokens: such a run failed or
+was refused, which is not a saving, and one line says how many days were left out for it.
 Without `--until` it stops the day before the record's last day, which the nightly count leaves
 a part of a day. The day of a change is in neither window; a second change on the same job is credited together with
 the first from its day on, never split. A job's before days start at its first day in the cost
@@ -466,7 +476,8 @@ profile's folder is read too), opened read-only, its table `task_runs` only: whi
 for which profile, when, and whether the plan turned the start away. Never a task's title, summary
 or error. A refused call is counted once by its session (the harness writes a line for each retry,
 and the lines of many sessions can share one thread); a line with no session counts by its thread.
-The same database reached twice is read once. Opening never leaves a side file beside a database.
+Where a home has no per-run file, a run's stored replies are read in memory to find the last one, and none
+is kept or printed. The same database reached twice is read once. Opening never leaves a side file beside a database.
 It calls no model and uses no network. `--state-db FILE` reads single databases instead of a home
 (then the task board is not read).
 
@@ -480,9 +491,11 @@ screen (about 50 lines) of 100 characters:
    (how many tasks, how many starts, about how often a task is started again), and its live
    scheduled jobs that ran in the last 24 hours (those with failed runs, when any failed), three
    named and the rest counted ("and 1 more"). Then one sentence you can say to whoever runs the machine: block these tasks until the
-   plan resets. **The page names no job to pause, and prints no command for it, unless the job is one of
-   its cuts** (its silent runs only read, point 3): that a job ran is no sign that it ran into the plan,
-   and pausing the wrong one stops useful work. It says so under the jobs it lists. An agent refused now cannot do it itself, so it is never the
+   plan resets. **A job is named for pausing only when the record ties it to the refusal:** a refused call
+   was made in one of its own runs; or, when the log does not say whose the refused call was, it was made
+   during one of its runs that failed, on that run's plan. That a job only ran is no tie,
+   since pausing the wrong one stops useful work: the page then says that the refused calls came from other
+   work, or what it does not know, and prints no command to pause it. An agent refused now cannot do it itself, so it is never the
    one asked; when another agent read here had no refused call in the last 24 hours, the sentence
    offers to ask that one. Then the exact commands for that person, every one of them and never
    "and N more" (a task or job left out keeps knocking): `hermes kanban block <task id>` for each
@@ -494,7 +507,8 @@ screen (about 50 lines) of 100 characters:
    reset, and nothing restarts them by itself. When no command can be printed, neither line is.
    `hermes kanban block` was seen in the harness's 0.23.6 help and has not been tried by us; that
    `hermes kanban unblock` takes several ids at once is not verified.
-2. The tokens a day per plan (the provider name the agent records for each call) over the last 3
+2. The tokens a day per plan (the provider name the agent records for each call; `plan 1` when that
+   name could be private) over the last 3
    days, with each plan's share of them, split by who asked for them: you typing, handed on (work
    one agent handed to another: the task board, helpers), scheduled, and on its own (work an agent
    started by itself: reviews, titles, summaries, this add-on's check). Beside it, each plan's total
@@ -534,7 +548,9 @@ screen (about 50 lines) of 100 characters:
    more than half of them is not offered: its work may have started, so one line after the cuts names
    it instead (at most two such jobs). When a cut's job has dates in its instructions, the cut says so,
    and whether the latest is past, within 14 days or later. A rule that already says when to stay
-   silent is the pre-check, and a job that ends within days cannot be measured. A job that
+   silent is the pre-check, and a job that ends within days cannot be measured. Under a trade the
+   sentence on dates does not speak of a pre-check: with all dates past it says to check that the job is
+   still wanted. A job that
    ran on fewer than 2 of those days is not given "a day": its saving is said per run, with how many
    runs and on how many days. Then the live job that takes the most tokens a day now (one that runs
    daily; not one named above, not one that mostly fails), as a trade with no saving figure: what it
@@ -576,7 +592,7 @@ whether it was silent is counted there too, never as "sent nothing" or "said som
 under it); the background reviews' tokens in the window and a day in the last 3 days, with the
 setting that turns them off (`auxiliary.background_review.enabled` in the agent's `config.yaml`) and
 what that costs: automatic memory and skill saving after a chat stops; with `--since DAY`, each job
-before that day and from it on; the median first call on each agent's main model, from the log;
+before that day and from it on (DAY is a day of the page); the median first call on each agent's main model, from the log;
 this add-on's own share; the words (refused start: a start of a task-board task that the plan
 turned away; one start can hold several refused calls); and what the page does not know. `--runs
 FILE` shows a `cost/runs.jsonl` the cost command wrote, under `--all` only. Every line, with any
@@ -589,7 +605,14 @@ harness made from the start of its prompt prints its id even with `--with-text`.
 harness's shape (`t_` and 8 hex digits) is printed; another only with `--with-text`. No path,
 session title, task title, prompt or reply is ever printed (of the dates in a job's instructions, only
 the latest, and only with `--with-text`); a model name only as the harness's
-per-fire file records the model a job ran on.
+per-fire file records the model a job ran on. A plan, a session source and a background task are names the
+agent recorded, and such a name can be private. It is printed as recorded only when it is up to 48 letters,
+digits and `.`, `_`, `:`, `+`, `-`, with no space, `/`, `\` or `@`. Any other is `plan 1`, `source 1` or
+`task 1`, numbered by tokens, largest first, the same number everywhere on one page and in `--json`; with
+`--with-text` the recorded words are printed, cut to 22 characters. A private name in the plain shape
+is printed as it is: look at the plans before you share the page.
+A number too large to be a count (over 10^15 tokens, or more than 18 digits in a log line) is not read:
+its line is left out, and `--all` counts it. A time outside the years 2000 to 2100 is no time.
 Nothing is written unless you give `--dir FOLDER`: then the page, as printed, also goes to
 `FOLDER/where/where-<day>.txt` (readable by you only).
 
@@ -824,7 +847,7 @@ Not shown on a real harness yet.
 - `silent_run_tools`, the tools the runs that sent nothing called in these days, most called first: `tool` (the harness's own name; every other tool together as `"other"`, last), `calls`, `runs`. `silent_runs_without_calls`: how many of those runs called none. Runs whose calls could not be read are in neither.
 
 Names (`name`) only with `--with-text`, absent otherwise. Ids are the page's short ids; agents are the
-page's numbers; token counts are whole numbers. Within `satis.where/1` keys are only added. A key renamed or removed makes `satis.where/2`.
+page's numbers; a `plan` follows the page's rule for recorded names; token counts are whole numbers. Within `satis.where/1` keys are only added. A key renamed or removed makes `satis.where/2`.
 ### A starter pre-check (early)
 
 `python3.12 -m satis_counter.shadow starter` writes a pre-check for you: one small Python file that

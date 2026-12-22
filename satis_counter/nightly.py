@@ -554,7 +554,7 @@ class Counter:
         nights = self.c / "review" / f"{self.group}.review.nights.jsonl"
         stretches = len(step_exam.read_jsonl(nights)) if nights.exists() else 0
         nxt = self.c / "review" / f"{self.group}.review.next.jsonl"
-        ask = len(json.loads(nxt.read_text().splitlines()[0])["prompt"]) if nxt.exists() else 0
+        ask = len(json.loads(nxt.read_text().split("\n")[0])["prompt"]) if nxt.exists() else 0
         first = not (self.c / "first-night.done").exists()
         calls, cap = (FIRST_CALLS, FIRST_CHARS) if first else (NIGHT_CALLS, NIGHT_CHARS)
         out = self.left_out
@@ -679,7 +679,7 @@ class Counter:
             if not nxt.exists():
                 end = "night done"
                 break
-            d = json.loads(nxt.read_text().splitlines()[0])
+            d = json.loads(nxt.read_text().split("\n")[0])
             case, prompt = d["case"], d["prompt"]
             if len(prompt) > ASK_MAX:
                 self.stop.write_text("ask too large\n")

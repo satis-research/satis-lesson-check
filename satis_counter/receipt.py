@@ -60,6 +60,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import cost as cost_command
 from . import cost_ledger, nightly, review_exam, session_cost, where
 from . import where_read as rd
 
@@ -139,14 +140,13 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     rows = []
-    with path.open(encoding="utf-8") as lines:
-        for line in lines:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
+    for line in cost_command.file_lines(path):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
     return rows
 
 
@@ -168,14 +168,15 @@ def _group(folder: Path, group: str | None) -> str:
 
 
 def _number(value: Any) -> float | None:
-    """A number read from a record; NaN and Infinity (which `json` reads) count as missing (build 56)."""
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    """A number read from a record; NaN and Infinity (which `json` reads) count as missing (build 56), and
+    so does one too large to be a count or a time."""
+    if not cost_command.number(value) or not abs(value) <= cost_command.MOST_TOKENS:
         return None
-    try:
-        number = float(value)
-    except OverflowError:  # an int too large for a float
-        return None
-    return number if math.isfinite(number) else None
+    return float(value)
+
+
+#: A time read from a record, in seconds; None when it is none or of no year from 2000 to 2100.
+_when = cost_command.read_time
 
 
 def _by_number(pair: list[Any]) -> tuple[bool, float, str]:
@@ -194,7 +195,7 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
     inside = {
         row.get("night")
         for row in nights
-        if (began := _number(row.get("start"))) is not None and start <= began < end
+        if (began := _when(row.get("start"))) is not None and start <= began < end
     }
     reviewed = {
         row.get("night") for row in nights if row.get("night") in inside and row.get("case") in answered
@@ -213,7 +214,7 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
         return sorted(counts.values())
 
     lessons = _rows(review / f"{group}.review.lessons.jsonl")
-    began_at = {row.get("night"): _number(row.get("start")) for row in nights}
+    began_at = {row.get("night"): _when(row.get("start")) for row in nights}
     older = {
         row.get("id")
         for row in lessons
@@ -248,7 +249,7 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
 def _check(path: Path | None, start: float, end: float) -> dict[str, Any] | None:
     if path is None:
         return None
-    rows = [row for row in _rows(path) if (t := _number(row.get("t"))) is not None and start <= t < end]
+    rows = [row for row in _rows(path) if (t := _when(row.get("t"))) is not None and start <= t < end]
     codes: dict[str, int] = {}
     for row in rows:
         codes[str(row.get("code"))] = codes.get(str(row.get("code")), 0) + 1
@@ -270,7 +271,9 @@ def _usage(folder: Path, start: float, end: float) -> dict[str, int]:
     rows = [
         row
         for row in _rows(folder / "usage.jsonl")
-        if (t := _number(row.get("t"))) is not None and start <= t < end
+        if (t := _when(row.get("t"))) is not None
+        and start <= t < end
+        and not cost_command.too_many(*(row.get(key) for key in ("inp", "cread", "cwrite", "out")))
     ]
 
     def total(*keys: str) -> int:
@@ -288,7 +291,7 @@ def _usage(folder: Path, start: float, end: float) -> dict[str, int]:
 
 def _first_run(folder: Path) -> str | None:
     """The day of the add-on's first model call: stretches before it were read from stored history."""
-    times = [t for row in _rows(folder / "usage.jsonl") if (t := _number(row.get("t"))) is not None]
+    times = [t for row in _rows(folder / "usage.jsonl") if (t := _when(row.get("t"))) is not None]
     return date.fromtimestamp(min(times)).isoformat() if times else None
 
 
@@ -347,6 +350,13 @@ def _per(part: int, whole: int) -> str:
     return f"{part / whole:.1f} a stretch" if whole else "no stretch reviewed"
 
 
+def _distinct(runs: list[dict[str, Any]]) -> int:
+    """How many runs these lines are: a scheduled run that changed its model is one line a model, and
+    one run. Any other line with a result is a background review, one line each."""
+    marks = {run["session"] for run in runs if run["class"] == "scheduled" and run.get("session")}
+    return len(marks) + sum(not (run["class"] == "scheduled" and run.get("session")) for run in runs)
+
+
 def _cost_period(
     runs: list[dict[str, Any]], sheets: dict[str, Any], first: date, end: date
 ) -> dict[str, Any]:
@@ -356,6 +366,12 @@ def _cost_period(
     nothing = found["bought_nothing"]["by_job"]
     # every run of the period whose result the record shows and that called the model, whatever its job
     told = [run for run in inside if run.get("outcome") is not None and run.get("calls", 1) > 0]
+    empty = [run for run in told if run["outcome"] == "nothing"]
+
+    def of_job(runs: list[dict[str, Any]], row: dict[str, Any]) -> int:
+        named = (row["class"], row["job"])
+        return _distinct([r for r in runs if (r["class"], r["job"] or "(no job named)") == named])
+
     return {
         "total": found["total"],
         "by_class": found["by_class"],
@@ -367,27 +383,33 @@ def _cost_period(
         "ended_with_nothing": {
             "nanousd": found["bought_nothing"]["nanousd"],
             "tokens": sum(row["tokens"] for row in nothing),
-            "runs": sum(1 for run in told if run["outcome"] == "nothing"),
-            "runs_with_outcome": len(told),
+            "runs": _distinct(empty),
+            "runs_with_outcome": _distinct(told),
         },
         "either_nanousd": found["left_out_or_nothing_nanousd"],
         # model names are the owner's setup: shown only with --with-text, never in --json
         "main_models": _main_models(inside),
         # job names are the owner's words: kept apart, shown only with --with-text, never in --json
         "jobs": [
-            (f"{row['class']}, {row['job']}", row["runs"], row["runs_with_outcome"], row["nanousd"])
+            (f"{row['class']}, {row['job']}", of_job(empty, row), of_job(told, row), row["nanousd"])
             for row in nothing
         ],
     }
 
 
-def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str, Any] | None:
-    """The agent's own cost for the two periods, or None when no runs file has been written."""
+def _cost(
+    folder: Path, prices: Path | None, until: date, days: int, *, with_text: bool = False
+) -> dict[str, Any] | None:
+    """The agent's own cost for the two periods, or None when no runs file has been written. A background
+    task this page does not know is `other` (`where_read.receipt_class`), its recorded words only
+    `with_text`."""
     path = folder / "cost" / "runs.jsonl"
     if not path.is_file():
         return None
     try:
-        runs = cost_ledger.read_runs(path)
+        unread: list[int] = []
+        runs = cost_ledger.read_runs(path, unread)
+        runs = [run | {"class": rd.receipt_class(run["class"], with_text)} for run in runs]
         sheets, as_of, source = {}, None, None
         if prices is not None:
             sheets, _lifetime = session_cost.read_prices(Path(prices).expanduser())
@@ -420,6 +442,8 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
         "covers_from": min(covered, default=None),
         "covers_to": max(covered, default=None),
         "helper_files_not_read": left_out,
+        # lines of the record in no figure here: they do not read, or name no day
+        "lines_not_read": len(unread) + sum(not run["day"] for run in runs),
         # the day the cost command last read the log (its `made`): the record ends where the log did then
         "read_on": made[:10] if isinstance(made, str) else None,
         "now": now,
@@ -684,6 +708,7 @@ def gather(
     state_dbs: list[str] | None = None,
     place_sections: int = 1,
     today_partial: bool = False,
+    with_text: bool = False,
 ) -> dict[str, Any]:
     """Everything the page says, as numbers: this week and the same number of days before it.
 
@@ -708,7 +733,7 @@ def gather(
             "from": (until - timedelta(days=days)).isoformat(),
             "to": (until - timedelta(days=1)).isoformat(),
             "days": days,
-            "cost": _cost(folder, prices, until, days),
+            "cost": _cost(folder, prices, until, days, with_text=with_text),
         }
     group = _group(folder, group)
     end = datetime.combine(until, datetime.min.time()).timestamp()
@@ -760,7 +785,7 @@ def gather(
             ((until - timedelta(days=days)).isoformat(), (until - timedelta(days=1)).isoformat()),
         ),
         "usage": usage,
-        "cost": _cost(folder, prices, until, days),
+        "cost": _cost(folder, prices, until, days, with_text=with_text),
         "stopped": (folder / "STOPPED").exists(),
         "first_run": _first_run(folder),
     }
@@ -789,6 +814,7 @@ CLASS_WORDS = {
     "auxiliary: cache_warm": "the agent re-sends a prompt so the provider's cache does not expire",
     "auxiliary: compression": "the agent shortens a long chat to a summary",
     "auxiliary: title_generation": "the agent names a chat",
+    "auxiliary: other": "background tasks this page does not know (names only with --with-text)",
 }
 
 
@@ -919,6 +945,11 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
                 f"  The cost record ends on {cost['covers_to']}: run {_cost_cmd(found)} again "
                 "(your own folder if it differs)."
             )
+    if left := cost["lines_not_read"]:
+        lines.append(
+            f"  {left:,} line{'' if left == 1 else 's'} of the cost record {'does' if left == 1 else 'do'} "
+            f"not read and {'is' if left == 1 else 'are'} in no figure here: the cost is at least this."
+        )
     if cost["helper_files_not_read"]:
         lines.append(
             HELPERS_LEFT_OUT.format(
@@ -1465,6 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
             state_dbs=args.state_db,
             place_sections=args.place_sections,
             today_partial=first_day,
+            with_text=args.with_text,
         )
         if args.said_no and found.get("before_first_night"):
             _group(Path(args.dir).expanduser(), None)  # no night to count: today's refusal
