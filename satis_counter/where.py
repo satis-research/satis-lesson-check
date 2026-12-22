@@ -21,14 +21,17 @@ its tokens a day; no name), and the page says what changed since the last record
 The page: who is refused by their plan now, what keeps retrying against that plan (task-board tasks
 started again and again, live jobs), one sentence to say to whoever runs the machine and the exact
 commands for that person; the tokens a day per plan over the last 3 days, split by who asked for
-them (you typing, handed on, scheduled, on its own); what could be cut without changing what the
-agents do, from the last 3 days (a job that does not run daily is said per run); four words. `--all`
-adds the rest.
+them (you typing, handed on, scheduled, on its own); what could be cut (a job that does not run daily
+is said per run); a few words. `--all` adds the rest.
 
-A pre-check is offered for a job that was mostly silent over the window, unless it said something in
-more than half of its runs in the last 3 days (four or more): such a job is named after the cuts
-instead. Of a job's instructions only the dates are read, without a model: a cut says whether they name
-any and whether the latest is past, within 14 days or later; the date itself only with `--with-text`.
+A pre-check is offered for a job that was mostly silent over the window and whose silent runs, at least
+three in the last 14 days, called only tools that read (`where_quiet`; the names of the tools, never
+what they were given): a run that sent nothing may still have done its work. What it would have saved
+is a replay of that rule over the last 14 and 30 days. A job whose silent runs wrote, sent or ran
+something, and one that said something in more than half of its runs in the last 3 days (four or
+more), is named after the cuts instead. Of a job's instructions only the dates are read, without a
+model: a cut says whether they name any and whether the latest
+is past, within 14 days or later; the date itself only with `--with-text`.
 
 Job names, profile names and task ids not of the harness's shape are your words: they are printed only
 with `--with-text`. No path, title, prompt or reply is printed; a model name only as the per-fire file
@@ -65,13 +68,14 @@ from typing import Any
 from . import cost, shadow, started
 from . import where_dates as dates
 from . import where_last as last
+from . import where_quiet as quiet
 from . import where_read as rd
 from .weights import note, share, weighted
 
 #: Refusals: an agent is "refused now" with a refusal in the last 24 hours and the last under 6 hours ago.
 RECENT, NOW = 24 * 3600, 6 * 3600
-#: The rules for a cut. A silent job: at least 10 runs that ended (not failed), at least 80% said nothing
-#: (over the whole window: the evidence).
+#: The rules for a cut. A silent job: at least 10 runs that ended (not failed), at least 80% sent nothing
+#: (over the whole window: the evidence). Then `where_quiet`'s rule on what those runs did.
 GATE_MIN_RUNS, GATE_SHARE = 10, 0.8
 #: Spoke lately: with at least this many runs that ended in the last CUT_DAYS days, of which under this
 #: share said nothing, such a job is no cut: its work may have started. Both numbers are chosen (from one
@@ -80,11 +84,14 @@ LATE_MIN_RUNS, LATE_SHARE = 4, 0.5
 #: At most this many jobs that spoke lately are named after the cuts (`--json` lists every one).
 SPOKE = 2
 CUTS = 3
-#: What a cut would save, and whether it is still happening, is counted over the last 3 days up to the
-#: window's end (or now), never over the whole window: a spend that stopped is no cut.
+#: Whether a spend is still happening, and what a trade takes, is counted over the last 3 days up to the
+#: window's end (or now), never over the whole window: a spend that stopped is no cut. What a pre-check
+#: could have saved is a replay over 14 days (`where_quiet`).
 CUT_DAYS = 3
 #: About zero: under 1% of the home's own tokens a day over those days. No cut is offered under it.
 CUT_FLOOR = 0.01
+#: Under the jobs of an agent refused now that the page names no command for.
+NO_PAUSE = "Whether {which} ran into the plan is not known, so no command to pause {them} is printed."
 #: At most this many live jobs are named for each agent refused now.
 FIRING = 3
 #: Pausing a job: the harness's own command, with the job's exact id (see `where_read`'s note);
@@ -137,7 +144,9 @@ SHADOW_HINT = (
     "With yours in place of YOUR_CHECK.py:"
 )
 SHADOW_COMMAND = "python3.12 -m satis_counter.shadow wrap --job {job} --check YOUR_CHECK.py"
-SHADOW_NOW = "Its pre-check runs in shadow now: satis_counter.shadow report shows what it would skip."
+SHADOW_NOW = (
+    "Its pre-check runs in shadow now: satis_counter.shadow report --home {home} shows what it would skip."
+)
 #: The same three for a page started by the installed entry point (`started`): each command is a `uvx`
 #: line, whole on its own line, so the sentences end before it.
 UVX_HINT = (
@@ -167,15 +176,7 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list
         home = Path(home).expanduser()
         if not home.is_dir():
             raise WhereError("--home is not a folder (the default is ~/.hermes; give your Hermes home)")
-        found = [("default", home, home / "state.db", "", home)] if (home / "state.db").exists() else []
-        try:
-            # The harness keeps deleted profiles in a folder whose name starts with a dot.
-            others = sorted(
-                p for p in (home / "profiles").iterdir() if p.is_dir() and not p.name.startswith(".")
-            )
-        except OSError:
-            others = []
-        found += [(p.name, p, p / "state.db", p.name, home) for p in others]
+        found = [(*place, home) for place in rd.places(home)]
         if not found:
             raise WhereError("--home holds no state.db and no profiles/<name>/ folder")
         places += found
@@ -222,7 +223,7 @@ def read_boards(
         files += [(p["folder"] / rd.BOARD, p) for p in mine if p["cli"] != ""]
         existing = 0
         for path, owner in files:
-            if not path.is_file():
+            if not os.path.isfile(path):
                 continue
             existing += 1
             key = _resolved(path)
@@ -310,11 +311,12 @@ def cut_items(
 def cuts(
     found: rd.Found, named: frozenset[int] = frozenset(), picked: list[dict[str, Any]] | None = None
 ) -> list[tuple[float | None, str]]:
-    """What could be cut without changing what the agents do: (tokens a day saved, the whole line), the
-    pre-checks largest share of the home's cost first (ties: the most tokens), then the largest routine
-    job as a trade (no saving: None). The savings and the "still happening" test are from the last
-    CUT_DAYS days; `named`: jobs already named under the refusals. A job that did not run daily in those
-    days is worded per run. `picked`, when given, gets the job of each cut, in the same order."""
+    """What could be cut: (tokens a day, the whole line), the pre-checks largest share of the home's cost
+    first (ties: the most tokens), then the largest routine job as a trade (no saving: None). A
+    pre-check's figure is the replay of `where_quiet`: what the job's runs that sent nothing and only read
+    cost, a day of the last 14; whether it is still happening, and the trade, are from the last CUT_DAYS
+    days; `named`: jobs already named under the refusals. A job that did not run daily is worded per run.
+    `picked`, when given, gets the job of each cut, in the same order."""
     got = _cuts(found, named)
     if picked is not None:
         picked.extend(item["job"] for item, _text in got)
@@ -322,10 +324,15 @@ def cuts(
 
 
 def _cuts(
-    found: rd.Found, named: frozenset[int], spoke: list[dict[str, Any]] | None = None
+    found: rd.Found,
+    named: frozenset[int],
+    spoke: list[dict[str, Any]] | None = None,
+    acted: list[dict[str, Any]] | None = None,
 ) -> list[tuple[dict[str, Any], str]]:
     """The cuts, each with its words. `spoke`, when given, gets the jobs that are no cut only because
-    they spoke lately, with their counts, the most tokens a day first."""
+    they spoke lately, with their counts, the most tokens a day first; `acted` the same way those that
+    are none because too few of their silent runs only read (or can be read) or because their pre-check
+    in shadow says so: `reason`, the page's sentence (`text`) and the `replay` (None: not read)."""
     w = found.w
     since, until, days = recent(w)
     if days <= 0:
@@ -335,89 +342,86 @@ def _cuts(
     rows = [r for p in found.read for r in p["rows"] if since <= r["t"] < until]
     home_weighted = sum(weighted(r["usage"], r.get("model")) for r in rows) / days
     floor = max(CUT_FLOOR * home, 1)
-    spent: dict[tuple[int, str], int] = collections.Counter()
-    spent_weighted: dict[tuple[int, str], float] = collections.defaultdict(float)
-    # A job's side calls (background rows of its runs' sessions) over the same days. A run read from the
-    # per-fire file has its own total only, without them; a gate that removes the run removes them too.
-    side: dict[tuple[int, str], int] = collections.Counter()
-    side_weighted: dict[tuple[int, str], float] = collections.defaultdict(float)
-    for p in found.read:
-        for r in p["rows"]:
-            job = p["job_of"].get(r["sid"])
-            if job is not None and since <= r["t"] < until:
-                spent[(id(p), job)] += rd.tokens(r)
-                spent_weighted[(id(p), job)] += weighted(r["usage"], r.get("model"))
-                if r["task"] not in rd.CONVERSATION_TASKS:
-                    side[(id(p), job)] += rd.tokens(r)
-                    side_weighted[(id(p), job)] += weighted(r["usage"], r.get("model"))
+    spend = quiet.spending(found.read, since, until)
+    spent, spent_weighted = spend["spent"], spend["spent_weighted"]
+    quiet.attach(found)
 
-    def of_cost(a_day: float | None) -> float | None:
-        return None if a_day is None or not home_weighted else a_day / home_weighted
+    def share_of(replay: dict[str, Any]) -> float | None:
+        """What the replay's runs were of the home's weighed tokens, over the same days: those the replay
+        holds of the job and the page has read of the home."""
+        start = max(w["start_ts"], until - replay["days_held"] * 86400)
+        used = (r for p in found.read for r in p["rows"] if start <= r["t"] < until)
+        whole = sum(weighted(r["usage"], r.get("model")) for r in used)
+        part = sum(f["own"][1] for f in replay["quiet"] if f["t"] >= start)
+        # the same numbers added in another order can differ in the last digit: that is the whole, not more
+        return min(part / whole, 1.0) if whole and part <= whole * (1 + 1e-9) else None
+
+    def of_cost(a_day: float | None, whole: float) -> float | None:
+        return None if a_day is None or not whole else a_day / whole
 
     def cost_said(part: float | None) -> str:
         return "" if part is None else f"About {share(part, 1)} of this home's cost a day. "
 
+    def refuse(j: dict[str, Any], reason: str, text: str, replay: dict[str, Any] | None) -> None:
+        item = {"job": j, "reason": reason, "text": text, "replay": replay}
+        acting.append((spent[(id(j["profile"]), j["id"])], item))
+
     out: list[tuple[float | None, str, dict[str, Any]]] = []
     items: dict[int, dict[str, Any]] = {}
-    talking: list[tuple[int, dict[str, Any]]] = []
+    talking: list[tuple[float, dict[str, Any]]] = []
+    acting: list[tuple[float, dict[str, Any]]] = []
     taken = set(named)
     for j in found.jobs:
         told = j["outcomes"]["said nothing"] + j["outcomes"]["said something"]
-        quiet = j["outcomes"]["said nothing"]
-        if j["status"] != "live" or not j["days"] or told < GATE_MIN_RUNS or quiet < GATE_SHARE * told:
+        silent_all = j["outcomes"]["said nothing"]
+        if j["status"] != "live" or not j["days"] or told < GATE_MIN_RUNS or silent_all < GATE_SHARE * told:
             continue
-        mean = j["tokens"] / j["count"] if j["count"] else 0
+        if j["no_agent"]:
+            continue  # it runs a script only now: no model is called, so there is nothing to save
         late = [f for f in j["runs"] if since <= f["t"] < until]
         silent = [f for f in late if f["outcome"] == "said nothing"]
-        silent_tokens = sum(f["tokens"] if f["tokens"] is not None else mean for f in silent)
-        # Per-fire runs with a total of their own get the job's side calls a run (the file does not say
-        # which session a fire was), and their tokens are weighed at the ratio of the job's own calls
-        # without them; a run with no total took the job's mean, side calls already in.
-        key = (id(j["profile"]), j["id"])
-        own = [f for f in silent if f["weighted"] is None and f["tokens"] is not None]
-        main = spent[key] - side[key]
-        if own and main > 0:
-            rest = [f for f in silent if f["weighted"] is not None or f["tokens"] is None]
-            ratio = (spent_weighted[key] - side_weighted[key]) / main
-            silent_weighted = sum(_weighed(f, j) for f in rest) + sum(f["tokens"] for f in own) * ratio
-            silent_tokens += len(own) * side[key] / len(late)
-            silent_weighted += len(own) * side_weighted[key] / len(late)
-        else:
-            silent_weighted = sum(_weighed(f, j) for f in silent)
-        save = silent_tokens / days
-        save_weighted = silent_weighted / days
-        part = of_cost(save_weighted)
-        if save < floor:
+        if quiet.runs_cost(silent, late, j, spend)[0] / days < floor:
             continue  # it has stopped, or nearly
         taken.add(id(j))
         q = len(silent)
         t = sum(1 for f in late if f["outcome"] in ("said nothing", "said something"))
+        key = (id(j["profile"]), j["id"])
         if t >= LATE_MIN_RUNS and q < LATE_SHARE * t:
-            counted = {"quiet": quiet, "told": told, "recent_quiet": q, "recent_told": t}
+            counted = {"quiet": silent_all, "told": told, "recent_quiet": q, "recent_told": t}
             talking.append((spent[key], {"job": j} | counted))
             continue  # it spoke lately: no cut of any kind
+        # The rule and its forecast: the runs that sent nothing and only read, replayed (`where_quiet`).
+        both = quiet.replays(j, until)
+        if both is None:
+            unread = {"days": w["days"], "runs_ended": told, "only_read": 0, "acted": 0, "unseen": silent_all}
+            refuse(j, "not_read", quiet.refused_said(unread, upper(found_job(found, j))), None)
+            continue
+        replay, longer = both
+        # A pre-check that ran in shadow was tried on this very job: what it did decides.
+        if tried := shadow_refuses(found, j):
+            refuse(j, tried[0], f"{upper(found_job(found, j))}: {tried[1]} Not offered as a cut.", replay)
+            continue
+        save = replay["tokens"] / replay["days_held"]
+        still = replay["last_quiet"] is not None and replay["last_quiet"] >= since
+        if replay["only_read"] < quiet.QUIET_MIN or not still or save < floor:
+            if replay["acted"] or replay["unseen"] or replay["only_read"] < quiet.QUIET_MIN:
+                reason = "silent_work" if replay["acted"] else "not_read" if replay["unseen"] else "too_few"
+                refuse(j, reason, quiet.refused_said(replay, upper(found_job(found, j))), replay)
+            continue
+        save_weighted = replay["weighted"] / replay["days_held"]
+        part = share_of(replay)
         ask = asking(found, [j["profile"]])
-        if daily(j, w):
-            text = f"Saves {short(save)} a day (last {CUT_DAYS} days). "
-        else:
-            text = (
-                f"Saves about {short(silent_tokens / q)} a run (last {CUT_DAYS} days: {q:,} "
-                f"run{'s' * (q != 1)}, "
-                f"on {ran_days(j, w)} of the {CUT_DAYS} days). "
-            )
-        text += cost_said(part)
+        text = quiet.saved_said(replay, longer, found_job(found, j), daily(j, w), short) + cost_said(part)
         counts = {
             "said_nothing": q,
             "runs_ended": t,
-            "said_nothing_all_days": quiet,
+            "said_nothing_all_days": silent_all,
             "runs_ended_all_days": told,
         }
-        text += (
-            f"{upper(found_job(found, j))} said nothing in {q:,} of {t:,} runs in the last {CUT_DAYS} days"
-            f"{all_days(counts, w)}. "
-        )
         if said := dates_said(found, j):
             text += f"{said} "
+        text += "This is the most a pre-check could have saved: it has to tell these runs beforehand. "
+        text += quiet.tools_said(replay) + " "
         if j["gate"]:
             text += f"Its pre-check lets these runs through: {lower(ask)} to tighten it."
         else:
@@ -434,19 +438,29 @@ def _cuts(
             "takes_weighted_a_day": None,
             "share_of_cost": part,
             **counts,
+            "replay": replay,
+            "replay_long": longer,
             "model": None,
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
         }
-    if spoke is not None:
-        talking.sort(key=lambda item: (-item[0], item[1]["job"]["id"]))
-        spoke.extend(item for _tokens, item in talking)
-    # The most of the home's cost first, ties by tokens.
-    out.sort(key=lambda item: (-items[id(item[2])]["saves_weighted_a_day"], -(item[0] or 0)))
+    for given, met in ((spoke, talking), (acted, acting)):
+        if given is not None:
+            met.sort(key=lambda item: (-item[0], item[1]["job"]["id"]))
+            given.extend(item for _tokens, item in met)
+    # The largest share of the home's cost first, as the heading says; ties by weighed tokens, then tokens.
+    out.sort(
+        key=lambda item: (
+            -(items[id(item[2])]["share_of_cost"] or 0),
+            -items[id(item[2])]["saves_weighted_a_day"],
+            -(item[0] or 0),
+        )
+    )
     routine = [
         (spent[(id(j["profile"]), j["id"])] / days, j)
         for j in found.jobs
         if j["status"] == "live"
         and id(j) not in taken
+        and not j["no_agent"]
         # a job that mostly fails needs mending, not a smaller model
         and j["outcomes"]["failed"] * 2 <= len(j["runs"])
     ]
@@ -477,7 +491,7 @@ def _cuts(
         ask = asking(found, [j["profile"]])
         # A trade worded per run has no figure a day (None), so no share either.
         takes_weighted = spent_weighted[(id(j["profile"]), j["id"])] / days if every_day else None
-        part = of_cost(takes_weighted)
+        part = of_cost(takes_weighted, home_weighted)
         items[id(j)] = {
             "kind": "smaller_model",
             "job": j,
@@ -490,6 +504,8 @@ def _cuts(
             "runs_ended": None,
             "said_nothing_all_days": None,
             "runs_ended_all_days": None,
+            "replay": None,
+            "replay_long": None,
             "model": model,
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
             "takes": takes,  # the page's words for it, a day or a run
@@ -503,6 +519,41 @@ def _cuts(
         )
         out.append((None, text, j))
     return [(items[id(j)], text) for _save, text, j in out]
+
+
+def shadow_tally(found: rd.Found, j: dict[str, Any]) -> dict[str, Any] | str | None:
+    """With --shadow-log: the job's ticks set against its runs (`shadow.tally`), or why they cannot be;
+    None without a tick of the job. The log names a job by its id only."""
+    w = found.w  # a tick outside the page's days has no run here: it would read as one without a run
+    ticks = [t for t in getattr(found, "ticks", None) or [] if w["start_ts"] <= t["t"] < w["end_ts"]]
+    mine = [t for t in ticks if t["job"] == j["id"]]
+    if not mine:
+        return None
+    if sum(other["id"] == j["id"] for other in found.jobs) > 1:
+        return "more than one agent of this home has a job with this id"
+    for p in found.bad:  # its database did not read, so neither was its jobs file
+        other = rd.new_profile(p["name"], p["folder"], p["db"])
+        rd.read_jobs(other)
+        if j["id"] not in (other["jobs"] or {}):
+            continue
+        return "an agent of this home that could not be read has a job with this id too"
+    if j["profile"]["fires"] is None:
+        return "no per-fire file"
+    return shadow.tally(mine, j["runs"])
+
+
+def shadow_refuses(found: rd.Found, j: dict[str, Any]) -> tuple[str, str] | None:
+    """Why the job's pre-check in shadow says it is no cut (a reason, a sentence), else None: it would
+    have silenced a run that said something, or, over the runs a verdict needs, it skipped none."""
+    t = shadow_tally(found, j)
+    if not isinstance(t, dict):
+        return None
+    if t["said_skipped"]:
+        return "shadow_silences", f"its pre-check in shadow ({t['ticks']:,} ticks): {shadow.verdict(t)}."
+    if t["paired"] >= shadow.MIN_TICKS and not t["skipped"]:
+        said = f"its pre-check in shadow would have skipped 0 of {t['paired']:,} runs, so it saves nothing."
+        return "shadow_skips_none", said
+    return None
 
 
 def dates_said(found: rd.Found, j: dict[str, Any]) -> str:
@@ -523,26 +574,6 @@ def spoke_said(found: rd.Found, item: dict[str, Any]) -> str:
         f"({item['quiet']:,} of {item['told']:,} runs) but said something in {t - q:,} of its last {t:,}: "
         "not offered as a cut. It may have started to be useful."
     )
-
-
-def all_days(counts: dict[str, Any], w: dict[str, Any]) -> str:
-    """The cut is chosen on all the page's days: their counts too, when they are not the same."""
-    quiet, told = counts["said_nothing_all_days"], counts["runs_ended_all_days"]
-    if (counts["said_nothing"], counts["runs_ended"]) == (quiet, told):
-        return ""
-    return f" ({quiet:,} of {told:,} in these {w['days']} days)"
-
-
-def _weighed(f: dict[str, Any], j: dict[str, Any]) -> float:
-    """A run's tokens weighed by list price. A run read from the per-fire file has its total only: its
-    tokens weighed at the job's own ratio of weighed tokens to tokens; a run with no tokens at all
-    takes the job's mean, as its tokens do."""
-    if f.get("weighted") is not None:
-        return f["weighted"]
-    job_weighted = j.get("weighted", 0.0)
-    if f["tokens"] is not None and j["tokens"]:
-        return f["tokens"] * job_weighted / j["tokens"]
-    return job_weighted / j["count"] if j["count"] else 0.0
 
 
 def cache_cost_line(cached: float, total: float, all_weighted: float, read: float) -> list[str]:
@@ -629,12 +660,13 @@ def shadow_hint(job: str) -> list[str]:
     return [*wrapped(SHADOW_HINT, "     ", "     "), "       " + SHADOW_COMMAND.format(job=job)]
 
 
-def shadow_now() -> list[str]:
-    """The lines under a cut whose pre-check runs in shadow: where to see what it would skip."""
+def shadow_now(home: str) -> list[str]:
+    """The lines under a cut whose pre-check runs in shadow: where to see what it would skip. `home`: the
+    home its command names, as a shell takes it."""
     if started.by_entry_point():
-        report = started.command("shadow", "report --log SHADOW_LOG --audit AUDIT_FILE")
+        report = started.command("shadow", f"report --log SHADOW_LOG --audit AUDIT_FILE --home {home}")
         return [*wrapped(UVX_NOW, "     ", "       "), "       " + report]
-    return wrapped(SHADOW_NOW, "     ", "       ")
+    return wrapped(SHADOW_NOW.format(home=home), "     ", "       ")
 
 
 def ask_line(k: int) -> str:
@@ -764,11 +796,16 @@ def wrapped(text: str, first: str = "", rest: str = "  ", width: int = WIDTH) ->
 
 
 def table(head: list[str], body: list[list[str]], indent: str = "  ") -> list[str]:
+    """Two spaces between the columns; when a line would pass WIDTH, one for as many as it takes, from the
+    left."""
     widths = [max(len(row[i]) for row in [head, *body]) for i in range(len(head))]
+    over = len(indent) + sum(widths) + 2 * (len(widths) - 1) - WIDTH
     out = []
     for row in [head, *body]:
-        cells = [row[0].ljust(widths[0])] + [cell.rjust(widths[i]) for i, cell in enumerate(row) if i]
-        out.append((indent + "  ".join(cells)).rstrip())
+        line = indent + row[0].ljust(widths[0])
+        for i, cell in enumerate(row[1:], start=1):
+            line += (" " if i <= over else "  ") + cell.rjust(widths[i])
+        out.append(line.rstrip())
     return out
 
 
@@ -779,11 +816,15 @@ class Page:
     def __init__(self, profiles: list[dict[str, Any]], args: argparse.Namespace, w: dict[str, Any]):
         self.args, self.w = args, w
         self.found = rd.Found(profiles, args, w)
+        self.no_ticks_yet = False
+        # what a pre-check did in shadow decides on its job's cut (`shadow_refuses`), so it is read first
+        self.found.ticks, self.unread_ticks = self.shadow_ticks()
         self.text = args.with_text
         self.named: set[int] = set()  # jobs named under the refusals: not named again as a cut
         self.cut_jobs: list[dict[str, Any]] = []  # the job of each cut, in the cuts' order
         self.previous: dict[str, Any] | str | None = None  # the record of the last page (--dir)
         self.cuts_shown = CUTS
+        self.passed: set[int] | None = None  # the jobs whose pre-check cut passed the replay (`may_pause`)
 
     def lines(self) -> list[str]:
         w, f = self.w, self.found
@@ -908,11 +949,19 @@ class Page:
                     else "  None of its live scheduled jobs ran in the last 24 hours."
                 )
             return out
-        out += self.remedy(p, tasks, jobs)
+        # A job is named for pausing only when its runs are ones the page would skip anyway: that it ran is no
+        # sign that it ran into the plan, and pausing the wrong job stops useful work.
+        stoppable = [item for item in jobs if self.may_pause(item[0])]
+        if tasks or stoppable:
+            out += self.remedy(p, tasks, stoppable, every=len(stoppable) == len(jobs))
+        if left := len(jobs) - len(stoppable):
+            which = "this job" if len(jobs) == 1 else "these jobs" if left == len(jobs) else "the other jobs"
+            them = "it" if len(jobs) == 1 else "them"
+            out += wrapped(NO_PAUSE.format(which=which, them=them), "  ", "    ")
         printable = [t for t, *_rest in tasks if TASK_ID.fullmatch(t) or (self.text and CRON_ID.fullmatch(t))]
         # every command, never a part of the list: a job left out keeps knocking
         commands = [f"{BLOCK} {t}" for t in printable]
-        paused = [c for j, _n, _bad in jobs if (c := pause_command(p, j["id"], self.text))]
+        paused = [c for j, _n, _bad in stoppable if (c := pause_command(p, j["id"], self.text))]
         commands += paused
         if commands:
             # no full stop after a command: it would be copied with it
@@ -930,18 +979,32 @@ class Page:
             out += [f"    {c}" for c in undo]
         return out
 
+    def may_pause(self, j: dict[str, Any]) -> bool:
+        """Whether the page may print a command that pauses this job: only when it is a pre-check cut that
+        passed the replay (`where_quiet`)."""
+        if self.passed is None:
+            got = _cuts(self.found, frozenset())
+            self.passed = {id(item["job"]) for item, _text in got if item["replay"] is not None}
+        return id(j) in self.passed
+
     def remedy(
         self,
         p: dict[str, Any],
         tasks: list[tuple[str, int, int, list[float]]],
         jobs: list[tuple[dict, int, int]],
+        every: bool,
     ) -> list[str]:
-        """One sentence for whoever runs the machine (an agent refused now cannot act on it)."""
+        """One sentence for whoever runs the machine (an agent refused now cannot act on it). `every`: the
+        jobs are all those named above it; else it says which of them."""
         f = self.found
         acts = []
         if tasks:
             acts.append("block this task" if len(tasks) == 1 else f"block these {len(tasks)} tasks")
-        if jobs:
+        if jobs and not every:
+            ids = [job_label(j, self.text) for j, _n, _bad in jobs[:FIRING]]
+            more = f" and {len(jobs) - FIRING} more" if len(jobs) > FIRING else ""
+            acts.append(f"pause {', '.join(ids)}{more}")
+        elif jobs:
             acts.append("pause this job" if len(jobs) == 1 else f"pause these {len(jobs)} jobs")
         text = f"Tell whoever runs this machine: {' and '.join(acts)} until the plan resets."
         if len(f.read) > 1:
@@ -1028,7 +1091,8 @@ class Page:
     def cut_lines(self) -> list[str]:
         self.cut_jobs.clear()
         spoke: list[dict[str, Any]] = []
-        got = _cuts(self.found, frozenset(self.named), spoke)
+        acted: list[dict[str, Any]] = []
+        got = _cuts(self.found, frozenset(self.named), spoke, acted)
         self.cut_jobs.extend(item["job"] for item, _text in got)
         found = [(item["saves_a_day"], text) for item, text in got]
         shares = [item["share_of_cost"] for item, _text in got[:CUTS]]
@@ -1038,29 +1102,36 @@ class Page:
         order = "; the largest share of cost first" if known and savings > 1 else ""
         if order and savings < len(shares):
             order = "; largest share of cost first, a trade last"
-        out = [f"What could be cut, from the last {CUT_DAYS} days (tokens a day{order}):"]
-        ticks, unread = self.shadow_ticks()
+        out = [f"What could be cut (tokens a day{order}):"]
         if not found:
             day = self.latest_day()
             out.append(
                 f"  Nothing to cut: latest call {day}; try --to {day}."
                 if day
+                else "  No cut is offered. Looked at:"
+                if acted
                 else f"  Nothing to cut was found in the last {CUT_DAYS} days."
             )
+        from . import where_ask  # here, not at the top: it imports this module
+
         hinted = False
         for number, ((save, text), j) in enumerate(zip(found[:CUTS], self.cut_jobs, strict=False), start=1):
             out += wrapped(f"{number}. {text}", "  ", "     ")
             if save is None:
                 continue  # a trade: no pre-check is suggested or held
             if j["shadow"]:
-                out += shadow_now()
+                out += shadow_now(where_ask.quoted(where_ask.home_given(self, j["profile"])))
             elif not j["gate"] and not hinted and CRON_ID.fullmatch(j["id"]):
                 hinted = True
                 out += shadow_hint(j["id"])
-            if ticks is not None:
-                out += self.shadow_lines(j, ticks)
+            out += self.shadow_lines(j)
         for item in spoke[:SPOKE]:
             out += wrapped(spoke_said(self.found, item), "  ", "    ")
+        shown = acted if self.args.all else acted[:SPOKE]
+        for item in shown:
+            out += wrapped(item["text"], "  ", "    ")
+        if len(acted) > len(shown):
+            out.append(f"  And {len(acted) - len(shown):,} more not offered (--all says why).")
         k = len(unsaid(self.found))
         if k and not self.args.all:
             out += wrapped(
@@ -1069,9 +1140,11 @@ class Page:
                 "  ",
                 "    ",
             )
-        if unread:
+        if self.unread_ticks:
             out.append("  The shadow log could not be read.")
-        if (found or spoke) and len(self.found.read) > 1 and not self.text:
+        elif self.no_ticks_yet:
+            out.append("  No tick in shadow yet: the shadow log is not there.")
+        if (found or spoke or acted) and len(self.found.read) > 1 and not self.text:
             # every job named here on a home of several agents names its agent by number (`found_job`)
             out.append("  Agent 1, 2, ...: the profiles of this home; --with-text prints their names.")
         # Not under --all, which --ask does not go with, nor for a database given alone (no home to name).
@@ -1079,12 +1152,16 @@ class Page:
             out.append(ask_line(min(len(found), CUTS)))
         if known:
             # once, under the cuts that state a share; the ratios of the models of the days they are from
-            out += wrapped(note(self.cut_models()), "  ", "  ")
+            pre_check = any(item["replay"] is not None for item, _text in got[:CUTS])
+            out += wrapped(note(self.cut_models(pre_check)), "  ", "  ")
         return out
 
-    def cut_models(self) -> set[str]:
-        """The models of the rows the cuts' shares are of (the last CUT_DAYS days), for the note."""
+    def cut_models(self, pre_check: bool) -> set[str]:
+        """The models of the rows the cuts' shares are of (the last CUT_DAYS days; with a pre-check cut
+        the replay's days), for the note."""
         since, until, _days = recent(self.w)
+        if pre_check:
+            since = max(self.w["start_ts"], until - quiet.REPLAY_DAYS * 86400)
         return {r.get("model") for p in self.found.read for r in p["rows"] if since <= r["t"] < until}
 
     def shadow_ticks(self) -> tuple[list[dict[str, Any]] | None, bool]:
@@ -1092,20 +1169,22 @@ class Page:
         given = getattr(self.args, "shadow_log", None)
         if not given:
             return None, False
+        self.no_ticks_yet = not Path(given).expanduser().exists()  # the wrapper makes it at its first tick
+        if self.no_ticks_yet:
+            return None, False
         try:
             ticks, _skipped = shadow.read_log(Path(given).expanduser())
         except (OSError, UnicodeDecodeError):
             return None, True
         return [t for t in ticks if self.w["start_ts"] <= t["t"] < self.w["end_ts"]], False
 
-    def shadow_lines(self, j: dict[str, Any], ticks: list[dict[str, Any]]) -> list[str]:
+    def shadow_lines(self, j: dict[str, Any]) -> list[str]:
         """Under a cut: what the job's pre-check in shadow would have skipped, by the fixed rule."""
-        mine = [t for t in ticks if t["job"] == j["id"]]
-        if not mine:
+        t = shadow_tally(self.found, j)
+        if t is None:
             return []
-        if j["profile"]["fires"] is None:
-            return ["     In shadow: not compared (no per-fire file)."]
-        t = shadow.tally(mine, j["runs"])
+        if isinstance(t, str):
+            return wrapped(f"In shadow: not compared ({t}).", "     ", "       ")
         return wrapped(f"In shadow ({t['ticks']:,} ticks): {shadow.verdict(t)}", "     ", "       ")
 
     @property
@@ -1129,7 +1208,8 @@ class Page:
         return [
             "Tokens: the pieces of text a model reads and writes; a plan counts them against its limits.",
             "Plan: the provider account an agent's calls are billed to, as the agent records it.",
-            'Said nothing: a scheduled run that ended with the agent\'s "nothing to report" mark.',
+            'Sent nothing: a run that ended with the "nothing to report" mark. Only read: no other tool '
+            "call.",
             "Refused call: a call a plan turned away (HTTP 429); the retries of one call count once.",
         ]
 
@@ -1139,6 +1219,7 @@ class Page:
         """The page's numbers as one object (schema satis.where/1), from the same data the page is
         rendered from. `name` keys only with --with-text and only where the page would print one."""
         self.lines()  # fills `self.named`, as the page does
+        quiet.attach(self.found)
         f, w, text = self.found, self.w, self.text
         now = w["now"]
 
@@ -1179,6 +1260,7 @@ class Page:
         jobs_out = []
         for j in sorted(f.jobs, key=lambda j: (order.get(j["status"], 4), -j["tokens"], j["id"])):
             o = j["outcomes"]
+            did = collections.Counter(run["did"] for run in j["runs"])
             jobs_out.append(
                 named(
                     {
@@ -1193,6 +1275,9 @@ class Page:
                         "no_reply_stored": o["no reply stored"],
                         "tokens": round(j["tokens"]),
                         "silent_tokens": round(j["silent_tokens"]),
+                        "only_read": did[quiet.QUIET],
+                        "acted": did[quiet.ACTED],
+                        "unseen": did[quiet.UNSEEN],
                         "days": j["days"],
                     },
                     j,
@@ -1218,13 +1303,16 @@ class Page:
             )
         cuts_out = []
         spoke: list[dict[str, Any]] = []
-        for rank, item in enumerate(cut_items(f, frozenset(self.named), spoke)[:CUTS], start=1):
+        acted: list[dict[str, Any]] = []
+        items = [item for item, _text in _cuts(f, frozenset(self.named), spoke, acted)]
+        for rank, item in enumerate(items[:CUTS], start=1):
             j = item["job"]
             cut = {"rank": rank, "kind": item["kind"], "job": j["id"][:8], "agent": j["profile"]["number"]}
             for key in ("saves_a_day", "takes_a_day", "saves_weighted_a_day", "takes_weighted_a_day"):
                 cut[key] = None if item[key] is None else round(item[key])
             cut["share_of_cost"] = None if item["share_of_cost"] is None else round(item["share_of_cost"], 4)
             cut |= {k: item[k] for k in CUT_COUNTS} | {"names_dates": item["names_dates"]}
+            cut |= {k: quiet.as_json(item[k]) for k in ("replay", "replay_long")}
             if text:
                 cut["latest_date"] = j["latest_date"].isoformat() if j["latest_date"] else None
             cuts_out.append(named(cut, j))
@@ -1233,6 +1321,12 @@ class Page:
             | {k: item[k] for k in ("quiet", "told", "recent_quiet", "recent_told")}
             for item in spoke
         ]
+        not_offered = [
+            {"job": item["job"]["id"][:8], "agent": item["job"]["profile"]["number"]}
+            | {"reason": item["reason"], "replay": quiet.as_json(item["replay"])}
+            for item in acted
+        ]
+        silent_run_tools, without_calls = quiet.silent_tools(f.read)
         return {
             "schema": SCHEMA,
             "from": w["start"].isoformat(),
@@ -1250,6 +1344,9 @@ class Page:
             "refused": refused_out,
             "cuts": cuts_out,
             "spoke_lately": spoke_out,
+            "not_offered": not_offered,
+            "silent_run_tools": silent_run_tools,
+            "silent_runs_without_calls": without_calls,
         }
 
     # --- --all -------------------------------------------------------------------------------------
@@ -1414,6 +1511,7 @@ class Page:
         jobs = sorted(self.found.jobs, key=lambda j: (order.get(j["status"], 4), -j["tokens"], j["id"]))
         if not jobs:
             return ["Scheduled jobs: none ran in these days."]
+        quiet.attach(self.found)
         states = {"not in the jobs file": "not listed", "jobs file not read": "not read"}
         body = []
         for j in jobs:
@@ -1426,6 +1524,7 @@ class Page:
                     states.get(j["status"], j["status"]),
                     f"{j['count']:,}",
                     f"{o['said nothing']:,}",
+                    f"{sum(r['did'] == quiet.QUIET for r in j['runs']):,}" if o["said nothing"] else "",
                     f"{o['failed']:,}",
                     short(j["tokens"]),
                     short(j["tokens"] / j["count"]) if j["count"] else "-",
@@ -1433,9 +1532,11 @@ class Page:
                     "shadow" if j["shadow"] else "yes" if j["gate"] else "",
                 ]
             )
-        head = ["job", "agent", "state", "runs", "said nothing", "failed", "tokens", "a run", "a day"]
+        head = ["job", "agent", "state", "runs", "sent nothing", "only read", "failed", "tokens", "a run"]
         out = ["Every scheduled job that ran in these days (live first):"]
-        out += table([*head, "pre-check"], body)
+        out += table([*head, "a day", "pre-check"], body)
+        if said := quiet.silent_tools_said(*quiet.silent_tools(self.found.read)):
+            out += wrapped(said, "  ", "    ")
         no_reply = sum(j["outcomes"]["no reply stored"] for j in jobs)
         if no_reply:
             out += wrapped(
@@ -1458,7 +1559,7 @@ class Page:
             )
         out += wrapped(
             "Runs: the runs that reached the model (the harness writes no line for a tick its pre-check "
-            "skipped). Failed: the harness recorded an error; never counted as said nothing. Not listed: "
+            "skipped). Failed: the harness recorded an error; never counted as sent nothing. Not listed: "
             "the job is no longer in the jobs file. A day: over the days from the job's first run in these "
             f"days to their end, for live jobs that ran on at least {DAILY_DAYS} of the last {CUT_DAYS} "
             "days only.",
@@ -1521,7 +1622,7 @@ class Page:
         out += table(head, body)
         out += wrapped(
             "A count, not a proof that nothing worth saying was skipped: a tick a pre-check skipped "
-            "said nothing, and the page cannot tell whether it should have.",
+            "sent nothing, and the page cannot tell whether it should have.",
             "  ",
             "  ",
         )

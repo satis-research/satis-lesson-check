@@ -80,6 +80,7 @@ class Profile:
         self.jobs, self.fires, self.log = [], [], []
         self.runs = {}  # a scheduled run's session id: (job id, n)
         self.messages = []
+        self.called = []  # (session id, the stored `tool_calls` of one row of the model)
         self.audit = True
 
     def session(self, sid, source, t, plan="plan-a", parent=None, totals=(0, 0, 0, 0), created=None):
@@ -122,8 +123,11 @@ class Profile:
             }
         )  # fmt: skip
 
-    def fire(self, job_id, t, tokens, outcome, n, plan="plan-a", reply=None, model="large-model-1"):
-        """One scheduled run: its session, admission row, usage row and line in the per-fire file."""
+    def fire(self, job_id, t, tokens, outcome, n, plan="plan-a", reply=None, model="large-model-1",
+             tools=("read_file",), took_ms=1):  # fmt: skip
+        """One scheduled run: its session, admission row, usage row, one row of the model that calls
+        `tools` (None: no such row) and its line in the per-fire file, whose time is `t` and whose length
+        is `took_ms`."""
         sid = f"cron-{job_id}-{n}"
         self.session(sid, "cron", t, plan)
         self.runs[sid] = (job_id, n)
@@ -134,13 +138,24 @@ class Profile:
                 "ts": datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                 "job_id": job_id, "fire_id": f"{n:032x}", "prompt_tokens": tokens, "completion_tokens": 0,
                 "total_tokens": tokens, "response_silent": outcome == "silent", "deliver_target": "x",
-                "model": model, "duration_ms": 1,
+                "model": model, "duration_ms": took_ms,
                 "error": f"{self.word}-ERROR" if outcome == "failed" else None,
             }
         )  # fmt: skip
+        if tools is not None:
+            self.call_tools(sid, *tools)
         if reply is not None:
             self.replies.append((sid, reply))
         return sid
+
+    def call_tools(self, sid, *names):
+        """One stored row of the model in session `sid` that calls these tools, as Hermes stores it."""
+        given = json.dumps({"path": f"{self.word}-ARGUMENT"})
+        calls = [
+            {"id": f"call-{k}", "type": "function", "function": {"name": name, "arguments": given}}
+            for k, name in enumerate(names)
+        ]
+        self.called.append((sid, json.dumps(calls)))
 
     def refusal(self, t, plan, attempts=(1, 2, 3), thread="t:1", session=None):
         """One refused call: as the harness logs it, a line for each attempt (three by default). The
@@ -225,6 +240,9 @@ class Profile:
         )
         db.executemany("INSERT INTO session_admissions VALUES (?, ?, ?)", self.admissions)
         db.executemany(
+            "INSERT INTO messages (session_id, role, tool_calls) VALUES (?, 'assistant', ?)", self.called
+        )
+        db.executemany(
             "INSERT INTO messages (session_id, role, content) VALUES (?, 'assistant', ?)", self.replies
         )
         db.executemany(
@@ -254,22 +272,27 @@ def write(home: Path, *, calls: bool = False, job_titles: bool = False) -> None:
     `job_titles` too, each scheduled run's session is titled "<job name> · run N" as Hermes titles it, so
     the cost record names each job (off, every session keeps its made-up title, as before)."""
     WATCH, BRIEF, DIGEST, ALERT = "8e41d06c5a2f", "3f9c2a7d10b4", "c27b9e3f4d18", "5d0a6b1e92c7"
+    LEDGER = "7b2e9d4c81f6"
     main = Profile(home, word=WORD, calls=calls, job_titles=job_titles)
     for day in range(1, 11):
         main.chat(f"chat-{day}", "telegram", _at(day, 19), "plan-a", 400_000)
-        main.fire(BRIEF, _at(day, 7), 80_000, "said" if day == 5 else "silent", day)
+        main.fire(BRIEF, _at(day, 7), 80_000, "said" if day == 5 else "silent", day,
+                  tools=("web_search", "web_extract"))  # fmt: skip
         main.fire(DIGEST, _at(day, 18), 120_000, "said", 100 + day)
+        # it says nothing and does its work: it writes a line each day, so it is no cut
+        main.fire(LEDGER, _at(day, 21), 20_000, "silent", 200 + day, tools=("read_file", "write_file"))
     main.use("chat-3", "background_review", "plan-a", 30_000, 270_000, 0, 0, _at(3, 19))
     main.chat("board", "kanban", _at(4, 9), "plan-a", 300_000)
     main.chat("helper", "subagent", _at(6, 9), "plan-a", 150_000)
     for day in range(6, 11):
         for hour in range(12):
             main.fire(WATCH, _at(day, 8 + hour), 40_000, "said" if hour == 0 else "silent",
-                      1000 + 12 * day + hour)  # fmt: skip
+                      1000 + 12 * day + hour, tools=("search_files", "read_file"))  # fmt: skip
     main.job(WATCH, name="inbox-watch", prompt="made-up prompt: look at the inbox")
     main.job(BRIEF, name="morning-brief", prompt="made-up prompt: the morning brief",
              script="made-up-check.py")  # fmt: skip
     main.job(DIGEST, name="news-digest", prompt="made-up prompt: the news digest")
+    main.job(LEDGER, name="expense-ledger", prompt="made-up prompt: keep the ledger")
     main.write()
     bot = Profile(home / "profiles" / "sample-bot", word=WORD, calls=calls, job_titles=job_titles)
     for day in range(1, 11):

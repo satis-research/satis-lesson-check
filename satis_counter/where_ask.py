@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import shadow, started, where
+from . import where_quiet as quiet
 from .weights import share
 
 #: On standard error, before the message.
@@ -34,6 +35,12 @@ IN_FOLDER = (
 ENDS = (
     "First, tell me: does this job end, or does anything pause it, in the next 14 days? If so, say when and "
     "stop here: a cut on a job that is about to stop cannot be measured."
+)
+#: The page knows that these runs sent nothing and only read; what else they did, only the agent can say.
+LOOK_FIRST = (
+    "Then look at what this job's silent runs did (files written, records kept, messages sent). Add the "
+    "pre-check only if skipping them loses nothing; if it would lose something, tell me what and change "
+    "nothing."
 )
 #: The cheapest pre-check is one the job's own instructions already state.
 OWN_RULE = (
@@ -136,6 +143,8 @@ def message(page: Any, item: dict[str, Any], home: str | None = None) -> str:
         check = "the tighter pre-check" if tighten else "the pre-check"
         out.append("")
         say(ENDS)
+        out.append("")
+        say(LOOK_FIRST)
         if running:
             out.append("")
             say(IN_SHADOW)
@@ -216,7 +225,9 @@ def why(page: Any, item: dict[str, Any]) -> str:
         part = item["share_of_cost"]
         cost = "" if part is None else f", about {share(part, 1)} of this home's cost a day"
         return f"Why: {counted}, it is the largest routine job: it {item['takes']}{on}{cost}.{dates}"
+    r, longer = item["replay"], item["replay_long"]
+    said = quiet.saved_said(r, longer, "this job", where.daily(item["job"], w), where.short)
     return (
-        f"Why: {counted}, it said nothing in {item['said_nothing']:,} of the {item['runs_ended']:,} runs "
-        f"that ended in the last {where.CUT_DAYS} days{where.all_days(item, w)}.{dates}"
+        f"Why: {counted}, a pre-check {where.lower(said)}That is the most it could have saved. "
+        f"{quiet.tools_said(r)}{dates}"
     )

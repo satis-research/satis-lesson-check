@@ -4,8 +4,8 @@
 files and prints the last 14 days: tokens per plan, split by who asked (you typing, agents working
 for agents, scheduled jobs, background calls) over the last 3 days; any agent its plan refuses now,
 with what keeps retrying against a used-up plan (its tasks and its jobs that ran in the last day) and
-how to stop it; and at most three changes that keep what the agents do, such as a pre-check for a
-scheduled job whose runs mostly said nothing. No model call, nothing sent, nothing written, no
+how to stop it; and at most three places to cut, such as a pre-check for a scheduled job whose runs
+mostly sent nothing and only read (a replay of your own record, not a promise). No model call, nothing sent, nothing written, no
 plugin; Python 3.11 or later (where a line says `python3.12`, type yours, such as `python3.11`):
 
 ```sh

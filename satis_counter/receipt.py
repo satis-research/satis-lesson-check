@@ -960,7 +960,7 @@ def _token_lines(found: dict[str, Any]) -> list[str]:
     else:
         runs = (
             f"  scheduled runs that reached the model: {now['scheduled_runs']:,}; "
-            f"said nothing: {now['said_nothing']:,}"
+            f"sent nothing: {now['said_nothing']:,}"
         )
         before = "not known"
         if was["scheduled_runs"] is not None:

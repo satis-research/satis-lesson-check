@@ -1,6 +1,7 @@
 """Reading for `satis_counter.where`: one Hermes profile's own record, read-only, as plain numbers.
 
-Every reader here returns counts and ids. Text is read in two places only, and never kept: a
+Every reader here returns counts and ids (the names of the tools a silent run called are read in
+`where_quiet`). Text is read in two places only, and never kept: a
 scheduled run's last reply (when the harness keeps no per-fire file), tested in memory for the
 "nothing to report" mark; and a job's prompt in `cron/jobs.json`, compared with its name so that a
 name the harness made from the prompt is not taken for a name, and scanned for dates (`where_dates`),
@@ -65,6 +66,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import sqlite3
 from datetime import date, datetime
@@ -155,6 +157,18 @@ def open_ro(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{resolved.as_uri()}{query}", uri=True, timeout=1.0)
 
 
+def places(home: Path) -> list[tuple[str, Path, Path, str]]:
+    """The profiles of a Hermes home: (name, folder, database, the profile as the harness's command names
+    it: "" the home's own)."""
+    found = [("default", home, home / "state.db", "")] if os.path.exists(home / "state.db") else []
+    try:
+        # The harness keeps deleted profiles in a folder whose name starts with a dot.
+        others = sorted(p for p in (home / "profiles").iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        others = []
+    return found + [(p.name, p, p / "state.db", p.name) for p in others]
+
+
 def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
     return {
         "name": name,
@@ -169,6 +183,7 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
         "job_of": {},  # session id -> job id, for every session of a scheduled run
         "runs": {},  # job id -> {root session id: start time}, runs started in the window
         "fires": None,  # per-fire rows from the harness's file; None without that file
+        "first_fires": {},  # job id -> its first fire in that file, any day
         "fires_unsaid": 0,  # of those, the fires whose line does not say whether the run was silent
         "replies": {},  # root session id -> "said nothing" / "said something" / "no reply stored"
         "jobs": None,
@@ -182,8 +197,10 @@ def new_profile(name: str, folder: Path, db: Path) -> dict[str, Any]:
 
 def read_db(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
     """Tokens in the window and how scheduled runs tie to their jobs. Sets `problem` when it cannot."""
-    if not p["db"].is_file():
-        p["problem"] = "no database (state.db)"
+    # `os.path.isfile` and not `Path.is_file`: the latter raises on a folder this user may not enter
+    if not os.path.isfile(p["db"]):
+        closed = os.path.isdir(p["folder"]) and not os.access(p["folder"], os.X_OK)
+        p["problem"] = "its folder cannot be opened" if closed else "no database (state.db)"
         return
     try:
         con = open_ro(p["db"])
@@ -348,7 +365,7 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
     """`cron/usage_audit.jsonl`: the fires in the window. Lines that do not read are skipped and counted;
     a line without `response_silent` is kept, its outcome unknown unless it failed (`fires_unsaid`)."""
     path = p["folder"] / "cron" / "usage_audit.jsonl"
-    if not path.is_file():
+    if not os.path.isfile(path):
         return
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -375,6 +392,7 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
             p["skipped"]["fire lines"] += 1
             continue
         first = t if first is None else min(first, t)
+        p["first_fires"][job] = min(p["first_fires"].get(job, t), t)
         if start_ts <= t < end_ts:
             if error is not None:
                 outcome = "failed"
@@ -387,6 +405,7 @@ def read_fires(p: dict[str, Any], start_ts: float, end_ts: float) -> None:
             # The file holds a run's total only: its weighted tokens are not known here (None).
             fires.append(
                 {"job": job, "t": t, "tokens": total, "weighted": None, "outcome": outcome, "model": model}
+                | {"took": row.get("duration_ms")}
             )
     p["fires"] = fires
     p["fires_from"] = first
@@ -396,7 +415,7 @@ def read_jobs(p: dict[str, Any], last_day: date | None = None) -> None:
     """`cron/jobs.json`: per job id its state, whether it has a pre-check, a name only if it has one, and
     the latest date its prompt names, read against the page's `last_day` (not looked for without it)."""
     path = p["folder"] / "cron" / "jobs.json"
-    if not path.is_file():
+    if not os.path.isfile(path):
         return
     try:
         top = json.loads(path.read_text(encoding="utf-8"))
@@ -466,7 +485,7 @@ def read_refusals(p: dict[str, Any]) -> None:
     """Refused calls in `logs/agent.log*`: (time of its last refused attempt, plan), one a call, its
     retries counted once (see the module's note). A missing log leaves None."""
     try:
-        logs = sorted(q for q in (p["folder"] / "logs").glob("agent.log*") if q.is_file())
+        logs = sorted(q for q in (p["folder"] / "logs").glob("agent.log*") if os.path.isfile(q))
     except OSError:
         logs = []
     p["logs"] = logs
@@ -664,7 +683,7 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         fires = {
             job: [
-                {"t": t, "tokens": by_root[root], "weighted": weighted_root[root]}
+                {"t": t, "tokens": by_root[root], "weighted": weighted_root[root], "root": root}
                 | {"outcome": p["replies"].get(root, "no reply stored")}
                 for root, t in runs.items()
             ]
@@ -692,6 +711,7 @@ def jobs_of(p: dict[str, Any], w: dict[str, Any]) -> list[dict[str, Any]]:
                 "profile": p,
                 "status": status,
                 "gate": bool(info and info["gate"]),
+                "no_agent": bool(info and info["no_agent"]),
                 "shadow": bool(info and info["shadow"]),
                 "name": info["name"] if info else None,
                 "model": info["model"] if info else None,

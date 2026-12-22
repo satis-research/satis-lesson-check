@@ -13,8 +13,9 @@ record is another profile's is refused), and appends one line to `<dir>/changes.
 readable by you only): the job's name as the cost record has it, `what`, `from` and the day (today
 unless `--day`). When the job is one of the token page's cuts now, `from` is "satis" unless you say
 `--from elsewhere`, and the line carries the page's forecast: `{"tokens_a_day": N, "kind": ...,
-"window_days": 3, "basis": "a_day"}` (for a cut the page words per run, `basis` "a_run" and
-`tokens_a_run`; for a trade, `basis` "trade" and `tokens_a_day` null), and beside the token figure
+"window_days": 14, "basis": "a_day"}` (a line written before the page replayed has 3; for a cut the
+page words per run, `basis` "a_run" and `tokens_a_run`; for a trade,
+`basis` "trade" and `tokens_a_day` null), and beside the token figure
 the same cost-weighted (`weighted_a_day`, `weighted_a_run` or `takes_weighted_a_day`) and the cut's
 `share_of_cost` (a line written before has neither: both are optional). Any other job is "elsewhere"
 unless you say `--from satis`, with no forecast, and `note` says which pages it read. A forecast is
@@ -1565,7 +1566,9 @@ def _forecast(
         j = item["job"]
         if j["id"] != job_id or j["profile"] is not p:
             continue
-        out: dict[str, Any] = {"tokens_a_day": None, "kind": item["kind"], "window_days": where.CUT_DAYS}
+        replay = item["replay"]  # None for a trade
+        window = where.CUT_DAYS if replay is None else replay["days"]
+        out: dict[str, Any] = {"tokens_a_day": None, "kind": item["kind"], "window_days": window}
         # Build 51: beside the token figures, the same weighed by list price and the share of the home's
         # cost a day. Every reader of a forecast takes these keys as optional (older lines lack them).
         part = item.get("share_of_cost")
@@ -1584,8 +1587,8 @@ def _forecast(
                 "weighted_a_day": None if weighed is None else round(weighed),
                 "basis": "a_day",
             }
-        days = where.recent(w)[2]
-        q = item["said_nothing"]
+        # The page's own figure a run: what the replay's quiet runs cost, over their number.
+        days, q = replay["days_held"], replay["only_read"]
         a_run = item["saves_a_day"] * days / q if q else None
         weighted_a_run = weighed * days / q if q and weighed is not None else None
         return out | {
@@ -1593,6 +1596,32 @@ def _forecast(
             "tokens_a_run": None if a_run is None else round(a_run),
             "weighted_a_run": None if weighted_a_run is None else round(weighted_a_run),
         }
+    return None
+
+
+#: Build 71 (design answer A37): the page of the day decides; an earlier page's forecast for a job it does
+#: not offer today is one the page has withdrawn.
+NOT_OFFERED = "No forecast is kept: the page does not offer this job as a cut ({why})."
+WHY_NOT = {
+    "silent_work": "its silent runs wrote, sent or ran something",
+    "not_read": "what its silent runs did cannot be read",
+    "too_few": "too few of its runs in the last 14 days",
+}
+
+
+def _not_offered(
+    page: Any, w: dict[str, Any], p: dict[str, Any], job_id: str, live_job: str | None = None
+) -> str | None:
+    """Why the page names the job without offering it, as a sentence; None when it does not name it so."""
+    from . import where
+
+    spoke: list[dict[str, Any]] = []
+    acted: list[dict[str, Any]] = []
+    where._cuts(_as_live(page.found, p, live_job), frozenset(page.named), spoke, acted)
+    for item in [*spoke, *acted]:
+        if item["job"]["id"] == job_id and item["job"]["profile"] is p:
+            why = WHY_NOT.get(item.get("reason", ""), "it spoke lately")
+            return NOT_OFFERED.format(why=why)
     return None
 
 
@@ -1733,7 +1762,8 @@ def note(
     # "I stopped it on DAY": the job was live before DAY, and every page read ends on or before DAY.
     live_job = job_id if what == "stopped" else None
     forecast = _forecast(page, w, p, job_id, live_job=live_job)
-    if forecast is None and to is None:
+    refused = _not_offered(page, w, p, job_id, live_job) if forecast is None else None
+    if forecast is None and to is None and refused is None:
         forecast, page_to = _earlier_forecast(home, p, job_id, day, live_job=live_job)
     if forecast is not None and page_to is not None:
         forecast["page_to"] = page_to.isoformat()
@@ -1765,7 +1795,9 @@ def note(
     # Build 53: why it is "elsewhere" when no page read named the job (not when the person said so).
     if unrecorded is not None:
         said.append(unrecorded)
-    if not named and came_from is None and to is None:
+    if refused is not None:
+        said.append(refused)
+    elif not named and came_from is None and to is None:
         said.append(
             f"No token page ending on {day.isoformat()} or in the {LOOK_BACK_PAGES - 1} days before "
             "named this job as a cut. If you read the page with --to, give the same --to here; "
@@ -1775,9 +1807,9 @@ def note(
         said.append(f"The token page ending on {to.isoformat()} did not name this job as a cut.")
     if forecast is not None:
         if forecast["basis"] == "a_day":
-            said.append(f"The page forecast: saves {_n(forecast['tokens_a_day'])} tokens a day.")
+            said.append(f"The page forecast: at most {_n(forecast['tokens_a_day'])} tokens a day.")
         elif forecast["basis"] == "a_run" and forecast["tokens_a_run"] is not None:
-            said.append(f"The page forecast: saves about {_n(forecast['tokens_a_run'])} tokens a run.")
+            said.append(f"The page forecast: at most about {_n(forecast['tokens_a_run'])} tokens a run.")
         elif forecast["basis"] == "trade":
             said.append(A_TRADE)
         if page_to is not None and page_to != day:
