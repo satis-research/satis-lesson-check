@@ -226,7 +226,8 @@ def why(page: Any, item: dict[str, Any]) -> str:
         cost = "" if part is None else f", about {share(part, 1)} of this home's cost a day"
         return f"Why: {counted}, it is the largest routine job: it {item['takes']}{on}{cost}.{dates}"
     r, longer = item["replay"], item["replay_long"]
-    said = quiet.saved_said(r, longer, "this job", where.daily(item["job"], w), where.short)
+    rate = item["rate"] if where.daily(item["job"], w) else None
+    said = quiet.saved_said(r, longer, "this job", rate, where.short)
     return (
         f"Why: {counted}, a pre-check {where.lower(said)}That is the most it could have saved. "
         f"{quiet.tools_said(r)}{dates}"

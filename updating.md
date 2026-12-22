@@ -38,10 +38,19 @@ Copying over the old folder would leave behind files a newer version deleted, an
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.16"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.17"`).
 
 What changed, newest first:
 
+- **From before 0.1.17** (the Hermes plugin; the Claude Code plugin is 0.1.15 with it): a model's
+  answer that names no tool in words (such as `{"tool": 42}`) is now `unreadable` and lets the step
+  through; before, with `mode: block`, it stopped the step. Two different messages of yours with
+  the same time are both read (before, the second was taken for a copy). A row of the check's log
+  holds `"asked": true` when the model was asked, so a `timeout` without it ended before that
+  ([`check.md`](check.md)). A counted lesson with no `state` in your lesson file is `proposed`, not
+  kept, for the check too ([`lesson-format.md`](lesson-format.md)). In the nightly review, which is not part of the plugin: the caps count
+  the fixed instructions sent with `--ask-command`, and a session that started at the same moment
+  as the latest one already read is no longer missed.
 - **From before 0.1.16** (the Hermes plugin; the Claude Code plugin is 0.1.14 with it): nothing
   changes in what the plugin does. The version marks the release in which the token page and
   `saved` weigh a cache read by its model's own list-price ratio where the provider's price page
@@ -122,6 +131,10 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.15:** an answer of your `--ask-command` that names no tool in words is
+  `unreadable` and lets the step through (before, in block mode, it stopped the step), and a row of
+  the log holds `"asked": true` when the command was run. A counted lesson with no `state` is not
+  given to a session. It comes with the Hermes plugin's 0.1.17.
 - **From before 0.1.14:** nothing changes in what the Claude Code hooks do; the version follows
   the Hermes plugin's 0.1.16 (the token page's cost shares weigh a cache read by its model).
 - **From before 0.1.13:** nothing changes in what the Claude Code hooks do; the version follows

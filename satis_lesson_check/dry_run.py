@@ -78,7 +78,7 @@ def report(
     if headed and rows[0]["format"] != core.LESSON_FORMAT:
         return 2, [f"The file's format is not {core.LESSON_FORMAT}: the check reads nothing from it."]
     body = rows[1:] if headed else rows
-    states = Counter(str(row.get("state", "kept")) for row in body if isinstance(row.get("text"), str))
+    states = Counter(str(core.state_of(row)) for row in body if isinstance(row.get("text"), str))
     lines.append(
         f"File: {'a lesson file (' + core.LESSON_FORMAT + ')' if headed else 'a plain file'}, "
         f"{sum(states.values())} lessons: "

@@ -32,6 +32,8 @@ option: [Where the tokens went](counter.md#where-the-tokens-went).
    ```sh
    python3.12 -m satis_counter.saved note --home ~/.hermes --dir ~/agent-counter --job 8e41d06c --what gate
    ```
+   **Your page names no cut?** It names none on our own two agents either. Then your week is two pages: the page's command with
+   `--dir ~/agent-counter` added, today and again in seven days. The second says under "Since the last page" what changed, by who asked.
 3. Seven days later:
 
    ```sh
@@ -40,9 +42,7 @@ option: [Where the tokens went](counter.md#where-the-tokens-went).
 
 The last page sets the page's forecast beside what was measured before and after the cut (in tokens weighted by list price, as the token page ranks its cuts; per day, or per run for a job that does not run every day),
 and counts the days after that were below every day before; it counts full days only: from the day after the cut to the day before the agent's last run,
-so after seven days it shows five or six. It subtracts what the add-on itself used, and names any part of that it cannot know.
-It is a before/after count on one agent, not an experiment (on our own agent a fall that came first would have swamped it: [`proof.md`](proof.md)), and it does not say the work stayed as good. If your agent's log
-keeps less than a week, run command 3 once midweek too; it keeps the days it has read (days it missed are named on the page and left out). What we ask back: [Feedback](#feedback).
+so after seven days it shows five or six. It subtracts what the add-on itself used, and names any part of that it cannot know. It is a before/after count on one agent, not an experiment (on our own agent a fall that came first would have swamped it: [`proof.md`](proof.md)), and it does not say the work stayed as good. If your agent's log keeps less than a week, run command 3 once midweek too; it keeps the days it has read (days it missed are named on the page and left out). What we ask back: [Feedback](#feedback).
 
 **Second, the lessons, for people who corrected their agent on the same thing twice.** It proposes
 each correction as a one-sentence lesson in a file on your machine, puts the ones you keep in front
@@ -256,7 +256,7 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.16"`): move the
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.17"`): move the
   old folder out of `plugins/` (never beside the new one), copy the new one, restart:
   [the commands](updating.md#the-hermes-plugin).
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then
@@ -304,12 +304,12 @@ lesson file. (Every `python -m ...` command on these pages is run from inside th
 `saved` page as printed (counts and short ids, no names, no text; leave `--with-text` off), or four
 numbers from it (the forecast a day, the measured median (or mean) a day, the days after, how many were below
 every day before), and one sentence: did the job still do its work? If you ran only the token page:
-was the total close to what your provider shows, and was any line wrong or hard to understand?
+was the total close to what your provider shows, was any line wrong or hard to understand, and what does "Since the last page" say?
+If you send one thing: the output of the page's command with `--share` added (numbers only, no names) tells us more than anything else.
 
 **After a week, what we would like back.** Run `python3.12 -m satis_counter.receipt --dir <your counter
 folder>` and paste the page it prints into an issue on this repository (leave `--with-text` off). The
 page holds counts, dates and the label you gave your agent; never a lesson, a message, a tool
 argument, a file name or a model's name. If you would rather not paste it, five numbers are enough:
 nights reviewed, corrections found, lessons the review holds, how many came back, and the review's
-input tokens. And one sentence the page cannot give us: was any lesson wrong, or not something you
-actually said? Please do not send sessions, lessons or the log itself.
+input tokens. And one sentence the page cannot give us: was any lesson wrong, or not something you actually said? Please do not send sessions, lessons or the log itself.

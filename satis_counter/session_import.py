@@ -139,7 +139,8 @@ def load(db_path: Path, session_ids: Sequence[str], *, label: str) -> dict[str, 
             # in some sessions and are stored again after the summary), so the time is looked
             # up among every earlier row. Where a copy's text differs from its original's
             # (a tool result trimmed in place), the cut records the copy's text: it is what
-            # the agent had after the cut.
+            # the agent had after the cut. A person's message is the exception: two of them can
+            # share one time, so a `user` row is a copy by time only when its text is equal too.
             by_text: dict[tuple[str, str, str], list[int]] = {}
             by_time: dict[tuple[Any, ...], int] = {}
             waiting: list[dict[str, Any]] = []  # summaries with no new event after them yet
@@ -167,6 +168,8 @@ def load(db_path: Path, session_ids: Sequence[str], *, label: str) -> dict[str, 
                     if row["timestamp"] is None
                     else (row["role"], float(row["timestamp"]), row["tool_call_id"] if has_call_id else None)
                 )
+                if timed is not None and row["role"] == "user":
+                    timed = (*timed, content)
                 original = None
                 if timed is not None and timed in by_time:
                     original = by_time[timed]

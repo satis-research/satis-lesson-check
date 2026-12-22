@@ -144,6 +144,9 @@ the harness refused a model override).
   plain file, which has no id, a 12-character hash of its text. At most 50 a row; `lesson_ids_more`
   or `placed_ids_more` counts the rest.
 
+  `"asked": true` in a row means the question was handed to the model, so a `timeout` row without it
+  ran out of time before the model was asked (rows written by 0.1.16 and earlier never have the field).
+
 ## Cost
 
 **All three parts, in tokens.** Each part spends the tokens of the model it runs on; on a plan with
@@ -212,7 +215,8 @@ it let nothing in, and the ids of the lessons it missed. Counts and ids only; no
 
 ## When it fails
 
-It fails open: on any error, a timeout, an unreadable answer, no database, no history or no lessons,
+It fails open: on any error, a timeout, an unreadable answer (empty, or one that names no tool in
+words where a tool's name belongs, such as `{"tool": 42}`), no database, no history or no lessons,
 the call runs and the log says why (`timeout`, `model_error` with the error's class name,
 `no_lessons`, `gate_skip`, `turn_limit`, `day_limit`, `no_log`, and so on). A blocked call
 that the agent takes again unchanged in the same turn runs without a second check, so a block cannot

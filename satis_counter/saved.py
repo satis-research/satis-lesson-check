@@ -1675,9 +1675,9 @@ def _forecast(
                 "basis": "a_day",
             }
         # The page's own figure a run: what the replay's quiet runs cost, over their number.
-        days, q = replay["days_held"], replay["only_read"]
-        a_run = item["saves_a_day"] * days / q if q else None
-        weighted_a_run = weighed * days / q if q and weighed is not None else None
+        q = replay["only_read"]
+        a_run = replay["tokens"] / q if q else None
+        weighted_a_run = replay["weighted"] / q if q else None
         return out | {
             "basis": "a_run",
             "tokens_a_run": None if a_run is None else round(a_run),
@@ -1693,6 +1693,8 @@ WHY_NOT = {
     "silent_work": "its silent runs wrote, sent or ran something",
     "not_read": "what its silent runs did cannot be read",
     "too_few": "too few of its runs in the last 14 days",
+    "ends_soon": "its instructions name a date in the next 14 days",
+    "mostly_fails": "it failed more often than it ran quietly in the last 14 days",
 }
 
 

@@ -5,7 +5,9 @@ jobs file was read, a salted hash of the profile's name and the job's id, the jo
 page's own), whether it has a pre-check, whether it runs in shadow, whether it is live, its runs and
 tokens a day over the last 3 days and whether the page named it. No name and no full id are stored.
 The next run with `--dir` reads it and says, of each job the last page named, whether it has since
-gained a pre-check, been paused or been removed, and its tokens a day then and now.
+gained a pre-check, been paused or been removed, and its tokens a day then and now. The record also
+holds the tokens a day by who asked, so the second page of a home on which no job was named says what
+changed too.
 
 This module takes the page as an argument; it does not import `where` (`where` imports it).
 """
@@ -31,6 +33,14 @@ KEEP = 86400
 SHOWN = 4
 HEX16 = frozenset("0123456789abcdef")
 CORRUPT = "corrupt"
+#: What a record may also hold (an earlier version wrote none of it): the tokens a day by who asked.
+USED = "used"
+WHO = {
+    "you_typing": (rd.YOU, "you typing"),
+    "agents_for_agents": (rd.AGENTS, "handed on"),
+    "scheduled": (rd.SCHEDULED, "scheduled"),
+    "background": (rd.BACKGROUND, "on its own"),
+}
 TOP = {"format": str, "date": str, "written": int, "salt": str, "jobs": list}
 ENTRY = {
     "key": str,
@@ -63,8 +73,16 @@ def _typed(value: Any, kind: type) -> bool:
     return isinstance(value, kind)
 
 
+def _used_shaped(used: Any) -> bool:
+    if not isinstance(used, dict) or set(used) != {"agents", "days", *WHO}:
+        return False
+    return _typed(used["agents"], int) and all(_typed(used[k], float) for k in ("days", *WHO))
+
+
 def _shaped(record: Any, now: float) -> bool:
-    if not isinstance(record, dict) or set(record) != set(TOP):
+    if not isinstance(record, dict) or not set(TOP) <= set(record) <= set(TOP) | {USED}:
+        return False
+    if USED in record and not _used_shaped(record[USED]):
         return False
     if not all(_typed(record[k], kind) for k, kind in TOP.items()):
         return False
@@ -150,6 +168,45 @@ def entries(page: Any, salt: str) -> list[dict[str, Any]]:
     return out
 
 
+def used(page: Any) -> dict[str, Any]:
+    """The tokens a day by who asked over the page's last 3 days, and of how many agents."""
+    since, until, days = page.recent
+    spent = dict.fromkeys(WHO, 0.0)
+    names = {column: name for name, (column, _words) in WHO.items()}
+    for p in page.found.read:
+        for r in p["rows"]:
+            if since <= r["t"] < until:
+                spent[names[rd.column(p, r)]] += rd.tokens(r)
+    a_day = {name: tokens / days if days > 0 else 0.0 for name, tokens in spent.items()}
+    return {"agents": len(page.found.read), "days": round(days, 2), **a_day}
+
+
+def used_lines(then: dict[str, Any] | None, now: dict[str, Any], short: Any) -> list[str]:
+    """The tokens a day by who asked, on the last page and on this one (a kind with none on both is
+    left out). It is what was used, and no line calls a fall a saving."""
+    if then is None:
+        return []
+    if then["agents"] != now["agents"]:
+        return [
+            f"  Tokens a day are not compared: the agents read were {then['agents']:,} then and "
+            f"{now['agents']:,} now."
+        ]
+
+    def span(used: dict[str, Any]) -> str:
+        return f"{used['days']:.2g} day{'s' * (used['days'] != 1)}"
+
+    out = [f"  Tokens a day, the last {span(then)} then -> the last {span(now)} now:"]
+    kinds = [
+        f"{words} {short(then[k])} -> {short(now[k])}"
+        for k, (_column, words) in WHO.items()
+        if then[k] or now[k]
+    ]
+    every = f"all {short(sum(then[k] for k in WHO))} -> {short(sum(now[k] for k in WHO))}"
+    out.append(f"    {'; '.join([*kinds, every])}.")
+    out.append("    This is what was used. Less is not a saving by itself: there may have been less to do.")
+    return out
+
+
 def lines(page: Any, short: Any) -> list[str]:
     """The section "Since the last page" (no line when there is no previous record). Ids only."""
     previous = page.previous
@@ -195,7 +252,14 @@ def lines(page: Any, short: Any) -> list[str]:
         )
         out.append(f"  {these}: {short(abs(total))} tokens a day {'more' if total < 0 else 'less'}.")
     elif not in_shadow:
-        out.append("  No job named on the last page has changed.")
+        named = any(then["named"] for then in previous["jobs"])
+        out.append(
+            f"  No job {'named on the last page has changed' if named else 'was named on the last page'}."
+        )
+    # a record whose jobs are all unknown here may be another home's: its tokens are not set beside these
+    ours = not previous["jobs"] or any(then["key"] in now for then in previous["jobs"])
+    if ours and not kept(previous):
+        out += used_lines(previous.get(USED), used(page), short)
     return out
 
 
@@ -213,6 +277,7 @@ def write(folder: Path, page: Any) -> bool:
         "written": int(written),
         "salt": salt,
         "jobs": entries(page, salt),
+        USED: used(page),
     }
     path = path_in(folder)
     tmp = path.with_suffix(".tmp")

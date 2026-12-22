@@ -480,7 +480,7 @@ def _lesson_file(
         if key is None:
             return "not known"
         if key in mine:
-            said = mine[key].get("state", "kept")
+            said = lessons.state_of(mine[key])
             if said == "kept" and not lessons.approved(held, mine[key]):
                 return "proposed"  # kept by an earlier version, not by the person
             return said if isinstance(said, str) else "replaced"
@@ -505,7 +505,7 @@ def _lesson_file(
         if lesson is None:
             what = "deleted"
         else:
-            said = lesson.get("state", "kept")
+            said = lessons.state_of(lesson)
             if said == "kept" and not lessons.approved(held, lesson):
                 said = "proposed"
             what = said if isinstance(said, str) else "replaced"
@@ -513,13 +513,13 @@ def _lesson_file(
         if what == "retired":
             said_no_retired += times
     dropped_all = len(lessons.said_no(held, agent))
-    states = [row.get("state", "kept") for row in held.lessons]
+    states = [lessons.state_of(row) for row in held.lessons]
     return {
         "read": True,
         "agent": agent,
         "lessons": len(held.lessons),
         "kept": sum(1 for row in held.lessons if lessons.approved(held, row)),
-        "proposed": sum(1 for row in held.lessons if row.get("state", "kept") in ("kept", "proposed"))
+        "proposed": sum(1 for s in states if s in ("kept", "proposed"))
         - sum(1 for row in held.lessons if lessons.approved(held, row)),
         "retired": sum(1 for s in states if s == "retired"),
         "replaced": sum(1 for s in states if not isinstance(s, str)),

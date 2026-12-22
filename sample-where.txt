@@ -49,3 +49,4 @@ Plan: the provider account an agent's calls are billed to, as the agent records 
 Sent nothing: a run that ended with the "nothing to report" mark. Only read: no other tool call.
 Refused call: a call a plan turned away (HTTP 429); the retries of one call count once.
 The rest (every job, each agent, this add-on's share, what the page does not know): --all
+To tell us what your home looks like (numbers only, safe to paste): add --share

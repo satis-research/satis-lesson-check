@@ -244,7 +244,7 @@ def confirmed(held: s.Store) -> list[dict[str, Any]]:
     by_id = {row["id"]: row for row in held.lessons}
     out = []
     for row in held.lessons:
-        state = row.get("state")
+        state = s.state_of(row)
         old = by_id.get(state.get("replaced_by")) if isinstance(state, dict) else None
         if old is None or not row.get("from") or not old.get("from") or row["from"] == old["from"]:
             continue

@@ -7,6 +7,7 @@
     python3.12 -m satis_counter.where --sample [--with-text]
     python3.12 -m satis_counter.where --home ~/.hermes --json [same arguments] (one JSON object)
     python3.12 -m satis_counter.where --home ~/.hermes --ask N (cut N as a message to paste to your agent)
+    python3.12 -m satis_counter.where --home ~/.hermes --share (the page's numbers, safe to paste in public)
 
 It calls no model and uses no network. For every profile of a home (the home itself and each
 `profiles/<name>/`; a folder whose name starts with a dot is not a profile) it reads, read-only:
@@ -29,10 +30,11 @@ A pre-check is offered for a job that was mostly silent over the window and whos
 three in the last 14 days, called only tools that read (`where_quiet`; the names of the tools, never
 what they were given): a run that sent nothing may still have done its work. What it would have saved
 is a replay of that rule over the last 14 and 30 days. A job whose silent runs wrote, sent or ran
-something, and one that said something in more than half of its runs in the last 3 days (four or
-more), is named after the cuts instead. Of a job's instructions only the dates are read, without a
-model: a cut says whether they name any and whether the latest
-is past, within 14 days or later; the date itself only with `--with-text`.
+something, one that said something in half or more of its runs in the last 3 days (four or more), one
+that failed more often than it ran quietly, and one whose instructions name a date in the next 14 days
+is named after the cuts instead. The figure a day is the lower of two: that of the replay, and that of
+the last 3 days. Of a job's instructions only the dates are read, without a model: a cut says whether
+they name any and whether the latest is past or later; the date itself only with `--with-text`.
 
 Job names, profile names and task ids not of the harness's shape are your words: they are printed only
 with `--with-text`. No path, title, prompt or reply is printed; a model name only as the per-fire file
@@ -79,9 +81,9 @@ RECENT, NOW = 24 * 3600, 6 * 3600
 #: The rules for a cut. A silent job: at least 10 runs that ended (not failed), at least 80% sent nothing
 #: (over the whole window: the evidence). Then `where_quiet`'s rule on what those runs did.
 GATE_MIN_RUNS, GATE_SHARE = 10, 0.8
-#: Spoke lately: with at least this many runs that ended in the last CUT_DAYS days, of which under this
-#: share said nothing, such a job is no cut: its work may have started. Both numbers are chosen (from one
-#: real job), not measured.
+#: Spoke lately: with at least this many runs that ended in the last CUT_DAYS days, of which this
+#: share or less said nothing, such a job is no cut: its work may have started. Both numbers are chosen
+#: (from one real job), not measured.
 LATE_MIN_RUNS, LATE_SHARE = 4, 0.5
 #: At most this many jobs that spoke lately are named after the cuts (`--json` lists every one).
 SPOKE = 2
@@ -136,18 +138,19 @@ REVIEW_SETTING = "auxiliary.background_review.enabled"
 DATES_SAID = {
     "past": "Its instructions name dates, all past{latest}: if they say when it should stay silent, that "
     "rule is the pre-check, and no model is needed.",
-    "soon": "Its instructions name a date in the next 14 days{latest}: if the job ends then, do not cut it "
-    "now; the forecast saving would not be one, and a week cannot be measured.",
     "later": "Its instructions name dates{latest}: if they say when it should stay silent, that rule can be "
     "the pre-check, with no model.",
 }
 #: The same under a trade: no pre-check is proposed there, so the sentence does not speak of silence.
 TRADE_DATES_SAID = {
     "past": "Its instructions name dates, all past{latest}: check that the job is still wanted.",
-    "soon": "Its instructions name a date in the next 14 days{latest}: if the job ends then, a smaller model "
-    "saves little.",
     "later": "Its instructions name dates{latest}.",
 }
+#: The line for a job that is no cut, and no trade, because its latest date is "soon".
+ENDS_SOON = (
+    "{job}: its instructions name a date in the next 14 days{latest}. A job about to end is not offered as a "
+    "cut."
+)
 #: Under the first cut that suggests a pre-check (once only): try it in shadow first. The sentence
 #: (what a pre-check is, as the harness's cron docs define it, and the command that writes one), wrapped
 #: to the page's width; then the command a person runs first (`wrap`, as the counter's guide says),
@@ -187,6 +190,24 @@ def homes_of(args: argparse.Namespace) -> list[str]:
     return args.home or ([] if args.state_db or args.runs else ["~/.hermes"])
 
 
+class NoHome(WhereError):
+    """The home is no folder. One plain line, for every command that reads a home."""
+
+    def __init__(self) -> None:
+        super().__init__("--home is not a folder (the default is ~/.hermes; give your Hermes home)")
+
+
+def instead() -> list[str]:
+    """Under that refusal, for the token page only: what the person can run instead. Whether Claude Code's
+    folder of sessions is there is looked at; nothing in it is opened."""
+    lines = ["Nothing was read. In place of --home you can give:"]
+    if os.path.isdir(os.path.expanduser("~/.claude/projects")):  # False too when it may not be looked at
+        lines.append(
+            "  --reader claude-code --projects '~/.claude/projects/*'   (Claude Code's sessions, found here)"
+        )
+    return [*lines, "  --sample   (a made-up agent's page)"]
+
+
 def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list[dict[str, Any]], int]:
     """Every profile asked for, read or with the reason it was not; and how many were reached twice."""
     # (name, folder, database, the profile as the harness's command names it: "" the home's own)
@@ -194,7 +215,7 @@ def read(args: argparse.Namespace, start_ts: float, end_ts: float) -> tuple[list
     for home in homes_of(args):
         home = Path(home).expanduser()
         if not home.is_dir():
-            raise WhereError("--home is not a folder (the default is ~/.hermes; give your Hermes home)")
+            raise NoHome
         found = [(*place, home) for place in rd.places(home)]
         if not found:
             raise WhereError("--home holds no state.db and no profiles/<name>/ folder")
@@ -340,9 +361,10 @@ def cuts(
     """What could be cut: (tokens a day, the whole line), the pre-checks largest share of the home's cost
     first (ties: the most tokens), then the largest routine job as a trade (no saving: None). A
     pre-check's figure is the replay of `where_quiet`: what the job's runs that sent nothing and only read
-    cost, a day of the last 14; whether it is still happening, and the trade, are from the last CUT_DAYS
-    days; `named`: jobs already named under the refusals. A job that did not run daily is worded per run.
-    `picked`, when given, gets the job of each cut, in the same order."""
+    cost, a day of the last 14 or of the last CUT_DAYS, the lower (`where_quiet.rates`); whether it is
+    still happening, and the trade, are from the last CUT_DAYS days; `named`: jobs already named under the
+    refusals. A job that did not run daily is worded per run. `picked`, when given, gets the job of each
+    cut, in the same order."""
     got = _cuts(found, named)
     if picked is not None:
         picked.extend(item["job"] for item, _text in got)
@@ -357,8 +379,9 @@ def _cuts(
 ) -> list[tuple[dict[str, Any], str]]:
     """The cuts, each with its words. `spoke`, when given, gets the jobs that are no cut only because
     they spoke lately, with their counts, the most tokens a day first; `acted` the same way those that
-    are none because too few of their silent runs only read (or can be read) or because their pre-check
-    in shadow says so: `reason`, the page's sentence (`text`) and the `replay` (None: not read)."""
+    are none because their instructions name a date soon, because they mostly fail, because their pre-check
+    in shadow says so, or because too few of their silent runs only read (or can be read): `reason`, the
+    page's sentence (`text`) and the `replay` (None: not read, or it would have been the trade)."""
     w = found.w
     since, until, days = recent(w)
     if days <= 0:
@@ -412,32 +435,44 @@ def _cuts(
         q = len(silent)
         t = sum(1 for f in late if f["outcome"] in ("said nothing", "said something"))
         key = (id(j["profile"]), j["id"])
-        if t >= LATE_MIN_RUNS and q < LATE_SHARE * t:
+        if t >= LATE_MIN_RUNS and q <= LATE_SHARE * t:
             counted = {"quiet": silent_all, "told": told, "recent_quiet": q, "recent_told": t}
             talking.append((spent[key], {"job": j} | counted))
             continue  # it spoke lately: no cut of any kind
         # The rule and its forecast: the runs that sent nothing and only read, replayed (`where_quiet`).
         both = quiet.replays(j, until)
+        replay = both[0] if both else None
+        if ends_soon(found, j):
+            refuse(j, "ends_soon", ends_said(found, j), replay)
+            continue
+        # A pre-check that ran in shadow was tried on this very job: what it did decides.
+        if tried := shadow_refuses(found, j):
+            refuse(j, tried[0], f"{upper(found_job(found, j))}: {tried[1]} Not offered as a cut.", replay)
+            continue
         if both is None:
             unread = {"days": w["days"], "runs_ended": told, "only_read": 0, "acted": 0, "unseen": silent_all}
             refuse(j, "not_read", quiet.refused_said(unread, upper(found_job(found, j))), None)
             continue
         replay, longer = both
-        # A pre-check that ran in shadow was tried on this very job: what it did decides.
-        if tried := shadow_refuses(found, j):
-            refuse(j, tried[0], f"{upper(found_job(found, j))}: {tried[1]} Not offered as a cut.", replay)
+        # Too few that only read, and more silent runs than failed ones: refused below for what those runs
+        # did. "Mend the failures" would be the wrong advice for one failure beside a dozen working runs.
+        silent_runs = replay["only_read"] + replay["acted"] + replay["unseen"]
+        worked = replay["only_read"] < quiet.QUIET_MIN and replay["failed"] <= silent_runs
+        if replay["failed"] > replay["only_read"] and not worked:
+            refuse(j, "mostly_fails", quiet.fails_said(replay, upper(found_job(found, j))), replay)
             continue
-        save = replay["tokens"] / replay["days_held"]
+        rate = quiet.rates(replay, since, until, days)
+        save = rate["a_day"]
         still = replay["last_quiet"] is not None and replay["last_quiet"] >= since
         if replay["only_read"] < quiet.QUIET_MIN or not still or save < floor:
             if replay["acted"] or replay["unseen"] or replay["only_read"] < quiet.QUIET_MIN:
                 reason = "silent_work" if replay["acted"] else "not_read" if replay["unseen"] else "too_few"
                 refuse(j, reason, quiet.refused_said(replay, upper(found_job(found, j))), replay)
             continue
-        save_weighted = replay["weighted"] / replay["days_held"]
         part = share_of(replay)
         ask = asking(found, [j["profile"]])
-        text = quiet.saved_said(replay, longer, found_job(found, j), daily(j, w), short) + cost_said(part)
+        said_rate = rate if daily(j, w) else None
+        text = quiet.saved_said(replay, longer, found_job(found, j), said_rate, short) + cost_said(part)
         counts = {
             "said_nothing": q,
             "runs_ended": t,
@@ -460,19 +495,16 @@ def _cuts(
             "job": j,
             "saves_a_day": save,
             "takes_a_day": None,
-            "saves_weighted_a_day": save_weighted,
+            "saves_weighted_a_day": rate["weighted_a_day"],
             "takes_weighted_a_day": None,
             "share_of_cost": part,
             **counts,
             "replay": replay,
             "replay_long": longer,
+            "rate": rate,
             "model": None,
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
         }
-    for given, met in ((spoke, talking), (acted, acting)):
-        if given is not None:
-            met.sort(key=lambda item: (-item[0], item[1]["job"]["id"]))
-            given.extend(item for _tokens, item in met)
     # The largest share of the home's cost first, as the heading says; ties by weighed tokens, then tokens.
     out.sort(
         key=lambda item: (
@@ -491,38 +523,29 @@ def _cuts(
         and j["outcomes"]["failed"] * 2 <= len(j["runs"])
     ]
     routine = [(a_day, j) for a_day, j in routine if a_day >= floor]
-    every_day = [(a_day, j) for a_day, j in routine if daily(j, w)]
-    trade: tuple[str, dict[str, Any]] | None = None
-    if every_day:
-        a_day, j = max(every_day, key=lambda item: (item[0], item[1]["id"]))
-        trade = (f"takes {short(a_day)} tokens a day (last {CUT_DAYS} days)", j)
-    else:
-        per_run = []
-        for a_day, j in routine:
-            r = sum(1 for f in j["runs"] if since <= f["t"] < until)
-            if r:
-                per_run.append((a_day * days / r, r, j))
-        if per_run:
-            a_run, r, j = max(per_run, key=lambda item: (item[0], item[2]["id"]))
-            trade = (
-                f"takes about {short(a_run)} tokens a run ({r:,} run{'s' * (r != 1)} in the last {CUT_DAYS} "
-                f"days, {j['count']:,} in these {w['days']} days)",
-                j,
-            )
+    # A job about to end is no trade either: it is named as not offered, and the next largest is looked at.
+    while (trade := largest_routine(routine, w)) is not None and ends_soon(found, trade[2]):
+        gone = trade[2]
+        refuse(gone, "ends_soon", ends_said(found, gone), None)
+        routine = [(a_day, j) for a_day, j in routine if j is not gone]
+    for given, met in ((spoke, talking), (acted, acting)):
+        if given is not None:
+            met.sort(key=lambda item: (-item[0], item[1]["job"]["id"]))
+            given.extend(item for _tokens, item in met)
     if trade is not None:
-        takes, j = trade
+        takes, a_day, j = trade
         models = collections.Counter(f.get("model") for f in j["runs"] if since <= f["t"] < until)
         models.pop(None, None)
         model = models.most_common(1)[0][0] if models else j.get("model")
         ask = asking(found, [j["profile"]])
         # A trade worded per run has no figure a day (None), so no share either.
-        takes_weighted = spent_weighted[(id(j["profile"]), j["id"])] / days if every_day else None
+        takes_weighted = spent_weighted[(id(j["profile"]), j["id"])] / days if a_day is not None else None
         part = of_cost(takes_weighted, home_weighted)
         items[id(j)] = {
             "kind": "smaller_model",
             "job": j,
             "saves_a_day": None,
-            "takes_a_day": a_day if every_day else None,
+            "takes_a_day": a_day,
             "saves_weighted_a_day": None,
             "takes_weighted_a_day": takes_weighted,
             "share_of_cost": part,
@@ -532,6 +555,7 @@ def _cuts(
             "runs_ended_all_days": None,
             "replay": None,
             "replay_long": None,
+            "rate": None,
             "model": model,
             "names_dates": dates.named_as(j["latest_date"], w["end"]),
             "takes": takes,  # the page's words for it, a day or a run
@@ -545,6 +569,32 @@ def _cuts(
         )
         out.append((None, text, j))
     return [(items[id(j)], text) for _save, text, j in out]
+
+
+def largest_routine(
+    routine: list[tuple[float, dict[str, Any]]], w: dict[str, Any]
+) -> tuple[str, float | None, dict[str, Any]] | None:
+    """The trade among these jobs (tokens a day, job): the page's words for what it takes, its tokens a day
+    (None when it is worded per run) and the job. The largest that runs daily; when none does, the one
+    that takes the most a run."""
+    since, until, days = recent(w)
+    every_day = [(a_day, j) for a_day, j in routine if daily(j, w)]
+    if every_day:
+        a_day, j = max(every_day, key=lambda item: (item[0], item[1]["id"]))
+        return f"takes {short(a_day)} tokens a day (last {CUT_DAYS} days)", a_day, j
+    per_run = []
+    for a_day, j in routine:
+        r = sum(1 for f in j["runs"] if since <= f["t"] < until)
+        if r:
+            per_run.append((a_day * days / r, r, j))
+    if not per_run:
+        return None
+    a_run, r, j = max(per_run, key=lambda item: (item[0], item[2]["id"]))
+    takes = (
+        f"takes about {short(a_run)} tokens a run ({r:,} run{'s' * (r != 1)} in the last {CUT_DAYS} "
+        f"days, {j['count']:,} in these {w['days']} days)"
+    )
+    return takes, None, j
 
 
 def shadow_tally(found: rd.Found, j: dict[str, Any]) -> dict[str, Any] | str | None:
@@ -582,14 +632,28 @@ def shadow_refuses(found: rd.Found, j: dict[str, Any]) -> tuple[str, str] | None
     return None
 
 
+def ends_soon(found: rd.Found, j: dict[str, Any]) -> bool:
+    """Whether the latest date the job's instructions name is within the next 14 days."""
+    return dates.named_as(j["latest_date"], found.w["end"]) == "soon"
+
+
+def latest_said(found: rd.Found, j: dict[str, Any]) -> str:
+    """The latest date the job's instructions name, in brackets: only with --with-text."""
+    return f" (the latest {j['latest_date'].isoformat()})" if found.args.with_text else ""
+
+
+def ends_said(found: rd.Found, j: dict[str, Any]) -> str:
+    """The line for a job that is not offered because it may be about to end."""
+    return ENDS_SOON.format(job=upper(found_job(found, j)), latest=latest_said(found, j))
+
+
 def dates_said(found: rd.Found, j: dict[str, Any], *, trade: bool = False) -> str:
     """The sentence of a cut (or a trade) whose job's instructions name dates, else ""; the latest date
-    itself only with --with-text."""
+    itself only with --with-text. Never "soon": such a job is neither (`ends_soon`)."""
     said = dates.named_as(j["latest_date"], found.w["end"])
     if said is None:
         return ""
-    latest = f" (the latest {j['latest_date'].isoformat()})" if found.args.with_text else ""
-    return (TRADE_DATES_SAID if trade else DATES_SAID)[said].format(latest=latest)
+    return (TRADE_DATES_SAID if trade else DATES_SAID)[said].format(latest=latest_said(found, j))
 
 
 def spoke_said(found: rd.Found, item: dict[str, Any]) -> str:
@@ -769,6 +833,16 @@ def shadow_now(home: str) -> list[str]:
     return wrapped(SHADOW_NOW.format(home=home), "     ", "       ")
 
 
+#: Under "Nothing to cut was found": the rule no job met (the numbers of `_cuts` and `where_quiet`).
+NONE_MET = (
+    f"A scheduled job is named for a pre-check when {GATE_MIN_RUNS} or more of its runs ended, at least "
+    f"{GATE_SHARE:.0%} of them sent nothing, {quiet.QUIET_MIN} or more of those only read, and it still "
+    f"costs {CUT_FLOOR:.0%} of the home's tokens or more. None met all of it."
+)
+#: Under "No cut is offered": a home without a cut has nothing to note for `saved`, so its week is two pages.
+WEEK_LINE = "  To see what changes in a week: add --dir ~/agent-counter now, and again in seven days."
+
+
 def ask_line(k: int) -> str:
     """The line under the cuts that says `--ask` exists, naming the numbers of the `k` cuts printed."""
     others = f" (or {', '.join(str(n) for n in range(2, k + 1))})" if k > 1 else ""
@@ -781,6 +855,19 @@ def refused_with_ask(args: argparse.Namespace) -> str | None:
     """The first option given that `--ask` does not go with."""
     given = {
         "--json": args.json,
+        "--all": args.all,
+        "--dir": args.dir,
+        "--reader claude-code": args.reader == "claude-code",
+    }
+    return next((option for option, value in given.items() if value), None)
+
+
+def refused_with_share(args: argparse.Namespace) -> str | None:
+    """The first option given that `--share` does not go with: it would do nothing or bring your words in."""
+    given = {
+        "--json": args.json,
+        "--with-text": args.with_text,
+        "--ask": args.ask is not None,
         "--all": args.all,
         "--dir": args.dir,
         "--reader claude-code": args.reader == "claude-code",
@@ -958,6 +1045,7 @@ class Page:
             out.append(
                 "The rest (every job, each agent, this add-on's share, what the page does not know): --all"
             )
+            out.append("To tell us what your home looks like (numbers only, safe to paste): add --share")
         return out
 
     # 1
@@ -1220,6 +1308,10 @@ class Page:
                 if acted
                 else f"  Nothing to cut was found in the last {CUT_DAYS} days."
             )
+            if not (day or acted or spoke or self.named or self.args.all):
+                out += wrapped(NONE_MET, "  ", "    ")
+            if not (day or self.args.dir or self.args.all or self.args.to) and homes_of(self.args):
+                out.append(WEEK_LINE)
         from . import where_ask  # here, not at the top: it imports this module
 
         hinted = False
@@ -1420,6 +1512,10 @@ class Page:
             cut["share_of_cost"] = None if item["share_of_cost"] is None else round(item["share_of_cost"], 4)
             cut |= {k: item[k] for k in CUT_COUNTS} | {"names_dates": item["names_dates"]}
             cut |= {k: quiet.as_json(item[k]) for k in ("replay", "replay_long")}
+            rate = item["rate"]
+            cut["a_day_from"] = None if rate is None else rate["a_day_from"]
+            for key in ("replay_a_day", "recent_a_day"):
+                cut[key] = None if rate is None else round(rate[key])
             if text:
                 cut["latest_date"] = j["latest_date"].isoformat() if j["latest_date"] else None
             cuts_out.append(named(cut, j))
@@ -1910,6 +2006,11 @@ def parser() -> argparse.ArgumentParser:
         help="print only a message to paste to your agent: it asks for cut N of the page (1: the first)",
     )
     p.add_argument(
+        "--share",
+        action="store_true",
+        help="the page's numbers as a short block that is safe to paste: no name, no path, no text",
+    )
+    p.add_argument(
         "--shadow-log",
         metavar="FILE",
         help="with the cuts: what a pre-check in shadow would have skipped",
@@ -1992,6 +2093,12 @@ def ask(made: Page, n: int, home: str | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.share and (option := refused_with_share(args)):
+        print(
+            f"satis_counter.where: --share prints a block of numbers only: run it without {option}",
+            file=sys.stderr,
+        )
+        return 2
     if args.ask is not None and (option := refused_with_ask(args)):
         print(
             f"satis_counter.where: --ask prints a message only: run it without {option}",
@@ -2005,6 +2112,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         from . import where_sample
 
+        if args.share:
+            return where_sample.share()
         if args.ask is not None:
             return where_sample.ask(args.ask, args.with_text)
         sys.stdout.write(where_sample.page(args.with_text))
@@ -2034,9 +2143,14 @@ def main(argv: list[str] | None = None) -> int:
         profiles, w["twice"] = read(args, w["start_ts"], w["end_ts"])
         w["board"] = read_boards(args, profiles, w["start_ts"], w["end_ts"])
     except WhereError as error:
-        print(f"satis_counter.where: {error}", file=sys.stderr)
+        told = instead() if isinstance(error, NoHome) else []
+        print("\n".join([f"satis_counter.where: {error}", *told]), file=sys.stderr)
         return 2
     made = Page(profiles, args, w)
+    if args.share:
+        from . import where_share
+
+        return where_share.run(made)
     if args.ask is not None:
         return ask(made, args.ask)
     out = Path(args.dir).expanduser() / "where" if args.dir else None

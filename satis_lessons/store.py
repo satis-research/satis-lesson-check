@@ -156,7 +156,7 @@ def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
     scope = row.get("scope", "all")
     if scope != "all" and not (isinstance(scope, list) and scope and all(_is_label(s) for s in scope)):
         error("`scope` is `all` or a list of agent labels")
-    state = row.get("state", "kept")
+    state = state_of(row)
     replaced = isinstance(state, dict) and _is_int(state.get("replaced_by"))
     if state not in ("kept", "proposed", "retired") and not replaced:
         error('`state` is `kept`, `proposed`, `retired` or {"replaced_by": id}')
@@ -274,7 +274,7 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
         )
         return None, problems
     for row in lessons:
-        state = row.get("state")
+        state = state_of(row)
         if isinstance(state, dict) and _is_int(state.get("replaced_by")) and _is_int(row.get("id")):
             target = state["replaced_by"]
             if target == row["id"]:
@@ -335,12 +335,18 @@ def own_words(lesson: Mapping[str, Any]) -> bool:
     return lesson.get("origin", "written") == "written"
 
 
+def state_of(lesson: Mapping[str, Any]) -> Any:
+    """`state` as the file has it. Left out, it is `proposed` on a counter's lesson (`origin: counted`):
+    no person said yes to it. On any other lesson it is `kept`."""
+    return lesson.get("state", "proposed" if lesson.get("origin") == "counted" else "kept")
+
+
 def kept(lesson: Mapping[str, Any]) -> bool:
-    return lesson.get("state", "kept") == "kept"
+    return state_of(lesson) == "kept"
 
 
 def proposed(lesson: Mapping[str, Any]) -> bool:
-    return lesson.get("state") == "proposed"
+    return state_of(lesson) == "proposed"
 
 
 def approved(store: Store, lesson: Mapping[str, Any]) -> bool:
@@ -364,7 +370,8 @@ def set_back(store: Store) -> int:
         return 0
     changed = 0
     for lesson in store.lessons:
-        if lesson.get("origin") == "counted" and kept(lesson):
+        # one with no `state` says nothing: it is written down as proposed too, as it always was
+        if lesson.get("origin") == "counted" and lesson.get("state", "kept") == "kept":
             lesson["state"] = "proposed"
             changed += 1
     store.header = dict(store.header) | {REVIEW_MARK: 1}
@@ -408,7 +415,7 @@ def said_no(store: Store, agent: str) -> list[dict[str, Any]]:
     chosen = [
         lesson
         for lesson in store.lessons
-        if lesson.get("state") == "retired" and ((scope := scope_of(lesson)) == "all" or agent in scope)
+        if state_of(lesson) == "retired" and ((scope := scope_of(lesson)) == "all" or agent in scope)
     ]
     chosen.sort(key=lambda lesson: (last_said(lesson), lesson["id"]), reverse=True)
     return chosen

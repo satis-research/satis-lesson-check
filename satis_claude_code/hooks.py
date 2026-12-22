@@ -313,6 +313,7 @@ def check(
     left = args.timeout - (time.monotonic() - started)
     if left <= 0:
         return "timeout", None
+    record["asked"] = True  # as the Hermes check: a `timeout` row without it never asked the model
     try:
         answer = _ask(args.ask_command, prompt, left)
     except subprocess.TimeoutExpired:

@@ -59,7 +59,7 @@ Each was read and approved by the person, the ones said again most often first. 
 - **Only lessons you kept**, from a lesson file (`satis-lessons/1`). A proposed, retired or
   replaced lesson is never placed, and neither is anything the nightly review wrote that you have
   not kept with `review`. A lesson the nightly review wrote that has no `state` at all is not
-  placed either (the check still reads it as before). A plain file of your own (`{"text": ...}`
+  placed either, and the check does not read it: nobody said yes to it. A plain file of your own (`{"text": ...}`
   lines) is read by the check only, not placed.
 - **For this agent:** a lesson about replies reaches every agent unless its `scope` names others;
   a lesson about a tool call stays with the agent it was learned on

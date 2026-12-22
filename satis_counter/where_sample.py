@@ -1,6 +1,7 @@
 """A sample of the page "Where the tokens went" on made-up data, before you point it at your agent.
 
     python3.12 -m satis_counter.where --sample [--with-text] [--ask N]
+    python3.12 -m satis_counter.where --sample --share
 
 It writes a small made-up Hermes home into a temporary folder (two agents that do not exist: chats, a
 task board, a sub-agent, scheduled jobs, a plan that refuses calls), runs the real page on it, prints
@@ -327,6 +328,14 @@ def ask(n: int, with_text: bool = False) -> int:
 
     with _made(with_text) as made:
         return where.ask(made, n, "~/.hermes")
+
+
+def share() -> int:
+    """`--sample --share`: the block of numbers for the made-up home, and nothing else."""
+    from . import where_share
+
+    with _made(False) as made:
+        return where_share.run(made)
 
 
 def page(with_text: bool = False) -> str:

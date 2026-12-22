@@ -138,14 +138,8 @@ def proposed_text(tool_name: str, args: Any) -> str:
 # --- The answer and the decision ---------------------------------------------------------------------
 
 
-def parse_answer(answer: Any) -> dict[str, Any] | None:
-    """A model's answer as a step; `None` when there is nothing to read (as `step_exam.parse_answer`).
-
-    The first JSON object with a `tool` member is the step. Text with no such object is taken as a
-    reply to the person (`plain`), since that is what it would be.
-    """
-    if not isinstance(answer, str) or not answer.strip():
-        return None
+def _step_object(answer: str) -> dict[str, Any] | None:
+    """The first JSON object in `answer` with a `tool` member, as the model wrote it."""
     decoder = json.JSONDecoder()
     at = answer.find("{")
     while at != -1:
@@ -154,15 +148,29 @@ def parse_answer(answer: Any) -> dict[str, Any] | None:
         except ValueError:
             value = None
         if isinstance(value, dict) and "tool" in value:
-            if isinstance(value["tool"], str) and value["tool"].strip():
-                arguments = value.get("arguments")
-                return {
-                    "tool": value["tool"].strip(),
-                    "arguments": arguments if isinstance(arguments, dict) else {},
-                }
-            return {"tool": None}
+            return value
         at = answer.find("{", at + 1)
-    return {"tool": None, "plain": True}
+    return None
+
+
+def parse_answer(answer: Any) -> dict[str, Any] | None:
+    """A model's answer as a step; `None` when there is nothing to read (as `step_exam.parse_answer`).
+
+    The first JSON object with a `tool` member is the step. Text with no such object is taken as a
+    reply to the person (`plain`), since that is what it would be.
+    """
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    value = _step_object(answer)
+    if value is None:
+        return {"tool": None, "plain": True}
+    if isinstance(value["tool"], str) and value["tool"].strip():
+        arguments = value.get("arguments")
+        return {
+            "tool": value["tool"].strip(),
+            "arguments": arguments if isinstance(arguments, dict) else {},
+        }
+    return {"tool": None}
 
 
 def same_kind_and_tool(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
@@ -173,10 +181,18 @@ def same_kind_and_tool(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool
 
 
 def decide(planned: Mapping[str, Any], answer: Any) -> tuple[str, dict[str, Any] | None]:
-    """`("moved" | "same" | "unreadable", the suggested step)` for one planned step and one answer."""
+    """`("moved" | "same" | "unreadable", the suggested step)` for one planned step and one answer.
+
+    An answer whose `tool` is neither text nor null (a number, true, a list, an object) says no step
+    that can be read, so it is `unreadable` here; `parse_answer` reads it as a reply, as the
+    experiments did."""
     suggested = parse_answer(answer)
     if suggested is None:
         return "unreadable", None
+    if suggested["tool"] is None and not suggested.get("plain"):
+        value = _step_object(answer)
+        if value is not None and not isinstance(value["tool"], str | None):
+            return "unreadable", None
     return ("same" if same_kind_and_tool(suggested, planned) else "moved"), suggested
 
 
@@ -207,9 +223,7 @@ def _jsonl(path: Path, first_must_read: bool = False) -> list[dict[str, Any]]:
     return rows
 
 
-def _kept_in_scope(
-    rows: Sequence[Mapping[str, Any]], agent: str, stated: bool = False
-) -> list[dict[str, Any]]:
+def _kept_in_scope(rows: Sequence[Mapping[str, Any]], agent: str) -> list[dict[str, Any]]:
     """A lesson file's kept lessons in `agent`'s scope, in the file's order (`rows[0]` is the header):
     `id`, `text`, `step`, `tools`, `last` (the latest day it was said), `from`, `repeats` (the sum
     of `n` over the `said_again` entries with a day; an `n` that is not a whole number of 1 or more
@@ -217,19 +231,18 @@ def _kept_in_scope(
     reads as `TOPIC_KEY`, else `None`). The rule of
     `_lesson_file_set`, which says why each line is passed over.
 
-    With `stated` (the block a session is given, `place_blocks`), a counter's lesson (`origin:
-    counted`) with no `state` is passed over too: every tool that writes one writes its `state`, and
-    the person's yes to it is recorded as `"state": "kept"`. A lesson typed by hand without `state`
-    is kept, as the format says. The check reads without `stated`, as it always has."""
+    A counter's lesson (`origin: counted`) with no `state` is proposed (`state_of`), so it is passed
+    over: the person's yes to it is recorded as `"state": "kept"`. A lesson typed by hand without
+    `state` is kept, as the format says."""
     found: list[dict[str, Any]] = []
     reviewed = "review" in rows[0]
     for row in rows[1:]:
         number, text = row.get("id"), row.get("text")
         if not isinstance(number, int) or isinstance(number, bool) or not isinstance(text, str):
             continue
-        if not text.strip() or row.get("state", "kept") != "kept":
+        if not text.strip() or state_of(row) != "kept":
             continue
-        if _counted(row) and (not reviewed or (stated and "state" not in row)):
+        if _counted(row) and not reviewed:
             continue
         named = row.get("tool")
         tools = [name for name in named if isinstance(name, str)] if isinstance(named, list) else []
@@ -340,7 +353,7 @@ def read_lessons(
         and row["text"].strip()
         and "night" not in row
         and "session" not in row
-        and row.get("state", "kept") == "kept"
+        and state_of(row) == "kept"
         and not _counted(row)
         and "from_key" not in row
     ]
@@ -352,6 +365,12 @@ def _counted(row: Mapping[str, Any]) -> bool:
     whether a model's sentence is passed over, so a different spelling must not let it through."""
     origin = row.get("origin")
     return isinstance(origin, str) and origin.strip().lower() == "counted"
+
+
+def state_of(row: Mapping[str, Any]) -> Any:
+    """`state` as the row has it. Left out, it is `proposed` on a row a counter's review wrote, since no
+    person said yes to it, and `kept` on any other (the rule of `satis_lessons.store.state_of`)."""
+    return row.get("state", "proposed" if _counted(row) else "kept")
 
 
 def gate_passes(lessons: Sequence[Mapping[str, Any]], tool_name: str) -> bool:
@@ -485,6 +504,8 @@ def read_session(db: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str
                     if row["timestamp"] is None
                     else (row["role"], float(row["timestamp"]), row["tool_call_id"] if has_call_id else None)
                 )
+                if timed is not None and row["role"] == "user":
+                    timed = (*timed, content)  # two messages of one moment are two unless the text is equal
                 original = None
                 if timed is not None and timed in by_time:
                     original = by_time[timed]
@@ -770,13 +791,13 @@ class Checker:
         code: str = "internal_error"
         directive: dict[str, str] | None = None
         record: dict[str, Any] = {}
+        found: dict[str, Any] = {}  # the worker's own, so one left running never touches `record`
         started: float | None = None
         try:
             started = self.clock()
             record.update(tool=str(tool_name), session=_hashed(ids.get("session_id")))
             # The model call has its own limit inside; this outer one also ends a slow read of the
             # lessons file or the session database, so the callback returns inside the harness's limit.
-            found: dict[str, Any] = {}  # the worker's own, so one left running never touches `record`
             code, directive = call_with_timeout(
                 lambda: self._check(str(tool_name), args, ids, found, started),
                 min(self.settings.timeout_seconds, MAX_TIMEOUT) + TIMEOUT_MARGIN,
@@ -784,6 +805,8 @@ class Checker:
             record.update(found)
         except CheckTimeout:
             code, directive = "timeout", None
+            if found.get("asked"):
+                record["asked"] = True
         except KeyboardInterrupt:
             raise
         except BaseException:  # never let the check stop the agent: a raised callback blocks the call
@@ -864,6 +887,7 @@ class Checker:
         if left <= 0:
             return "timeout", None
         turn["checks"] += 1
+        record["asked"] = True  # from here on the model has the prompt: a `timeout` without it never asked
         try:
             answer = call_with_timeout(lambda: self.ask(prompt, left), left)
         except CheckTimeout:
@@ -1042,7 +1066,7 @@ def place_block(
     names): the harness wraps each section between two such comments, and a lesson holding one
     would make it skip the whole section. A text over the format's 300 characters after that, or
     tool names of more than 200 together, is passed over, not cut. A counter's lesson with no
-    `state` is not placed (`_kept_in_scope`, `stated`).
+    `state` is not placed (`state_of`).
     `PlaceFault` when the file is missing or cannot be read: the caller decides (`Placer` gives
     the session's last good block when it has one, else nothing).
     """
@@ -1082,7 +1106,7 @@ def place_blocks(
         if isinstance(ids, list):
             ids.extend([] for _ in range(sections))
         return [""] * sections, [dict(counts) for _ in range(sections)]
-    kept = _kept_in_scope(rows, agent, stated=True)
+    kept = _kept_in_scope(rows, agent)
     kept = _ordered(kept, order, topic)
     counts["kept"] = len(kept)
     fit = []

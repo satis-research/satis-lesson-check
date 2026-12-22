@@ -1,0 +1,28 @@
+satis-where share/1, version 0.1.17: 10 days, 2 agents read, 0 not read
+Numbers only: no job name, no path, no text. Jobs are numbered by size.
+Home: 1.2M tokens a day. Below: each part a day, its share of tokens and of cost
+(cost: tokens weighted by list price).
+  by who started the work  a day  tokens  cost
+  you typing                600k     52%   42%
+  handed on                  45k      4%    3%
+  scheduled                 478k     41%   53%
+  on its own                 30k      3%    2%
+  by kind of token         a day  tokens  cost
+  fresh input               115k     10%   42%
+  cache written              48k      4%   22%
+  cache read                990k     86%   36%
+  output                       0      0%    0%
+  by model                        tokens  cost
+  another model                     100%  100%
+scheduled jobs: 5 live, 5 ran in these days, 478k tokens a day, 53% of cost
+         runs  silent  only read  acted  not seen  failed  a day  cost
+  job 1    60      55         55      0         0       0   240k   27%
+  job 2    10       0          0      0         0       0   120k   13%
+  job 3    10       9          9      0         0       0    80k    9%
+  job 4    10      10          0     10         0       0    20k    2%
+  job 5     6       0          0      0         0       0    18k    2%
+cuts offered: 3 (add_pre_check 1, smaller_model 1, tighten_pre_check 1)
+jobs not offered as a cut: 1 (silent_work 1)
+Could not be read: agents 0, agent logs 0, job files 0, runs with outcome not known 0
+Paste this block as it is. Read it first if you like: every line is a count, a share or one of our
+own words.

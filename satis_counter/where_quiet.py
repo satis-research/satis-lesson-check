@@ -379,8 +379,9 @@ def replay(j: dict[str, Any], now: float, days: int) -> dict[str, Any]:
         "unseen": sum(f["did"] == UNSEEN for f in silent),
         "tokens": sum(f["own"][0] for f in picked),
         "days_held": held(since, now, j["first_run"]),
-        # not in --json: the quiet runs, their weighed tokens, the last of them, older runs on record, and
-        # in how many of them each tool was called
+        # not in --json: the failed runs, the quiet runs, their weighed tokens, the last of them, older
+        # runs on record, and in how many of them each tool was called
+        "failed": sum(f["outcome"] == "failed" for f in every),
         "quiet": picked,
         "weighted": sum(f["own"][1] for f in picked),
         "last_quiet": max((f["t"] for f in picked), default=None),
@@ -398,6 +399,26 @@ def replays(j: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, An
     return replay(long, now, REPLAY_DAYS), replay(long, now, REPLAY_DAYS_LONG)
 
 
+#: Under this share of the replay's figure a day, a lower recent one is said beside it.
+SLOWER = 0.8
+
+
+def rates(r: dict[str, Any], since: float, until: float, days: float) -> dict[str, Any]:
+    """The figure a day of a replay `r`: the lower of two rates of its quiet runs, that of the replay's days
+    and that of the page's recent days (`since` to `until`, `days` of them), so that a job which runs less
+    often now is not forecast by its past. The weighed figure is the lower of its own two."""
+    late = [f["own"] for f in r["quiet"] if since <= f["t"] < until]
+    whole, lately = r["tokens"] / r["days_held"], sum(own[0] for own in late) / days
+    return {
+        "a_day": min(whole, lately),
+        "weighted_a_day": min(r["weighted"] / r["days_held"], sum(own[1] for own in late) / days),
+        "a_day_from": "recent" if lately < whole else "replay",
+        "replay_a_day": whole,
+        "recent_a_day": lately,
+        "recent_days": max(round(days), 1),
+    }
+
+
 #: The keys of a replay that `--json` gives as they are (`tokens` rounded).
 REPLAY_KEYS = ("days", "runs_ended", "only_read", "acted", "unseen", "tokens", "days_held")
 
@@ -410,14 +431,24 @@ def as_json(r: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def saved_said(
-    r: dict[str, Any], longer: dict[str, Any], job: str, a_day: bool, short: Callable[[float], str]
+    r: dict[str, Any],
+    longer: dict[str, Any],
+    job: str,
+    rate: dict[str, Any] | None,
+    short: Callable[[float], str],
 ) -> str:
     """A cut's first sentences: what skipping the quiet runs would have saved, over 14 and 30 days, and
-    the silent runs that are not counted. `a_day`: a job that runs daily; any other is said per run."""
+    the silent runs that are not counted. `rate` (`rates`): of a job that runs daily; None: said per run."""
     q = r["only_read"]
     much = f"about {short(r['tokens'] / q)} a run"
-    if a_day:
-        much = f"{short(r['tokens'] / r['days_held'])} a day"
+    if rate is not None:
+        much = f"{short(rate['a_day'])} a day"
+        if rate["recent_a_day"] < SLOWER * rate["replay_a_day"]:
+            n = rate["recent_days"]
+            much += (
+                f", at the rate of its last {f'{n} days' if n != 1 else 'day'}; over the last {r['days']} "
+                f"days it was {short(rate['replay_a_day'])} a day"
+            )
     text = (
         f"Would have saved {much}: in the last {r['days']} days {q:,} of {r['runs_ended']:,} runs of {job} "
         f"sent nothing and only read ({short(r['tokens'])} tokens). "
@@ -456,6 +487,18 @@ def silent_tools_said(tools: list[dict[str, Any]], without: int) -> str:
     if without:
         text += f" {without:,} run{'s' * (without != 1)} called no tool."
     return text
+
+
+def fails_said(r: dict[str, Any], job: str) -> str:
+    """The line for a job that is no cut because it failed more often than it ran quietly."""
+
+    def times(n: int) -> str:
+        return f"{n:,} time{'s' * (n != 1)}"
+
+    return (
+        f"{job}: it failed {times(r['failed'])} in the last {r['days']} days and ran quietly "
+        f"{times(r['only_read'])}. Mend the failures first; not offered as a cut."
+    )
 
 
 def refused_said(r: dict[str, Any], job: str) -> str:

@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import os
 import re
+import shlex
 import zoneinfo
 from pathlib import Path
 from typing import Any
@@ -251,11 +252,13 @@ FIRST = {
 
 WRITTEN = (
     "Written: a pre-check of kind {kind}. {what}\n"
-    'Next 1, try it by hand: run FILE twice. The last line it prints is {{"wakeAgent": true}} or\n'
+    "Next 1, try it by hand: run it twice:\n"
+    "  {path}\n"
+    'The last line it prints is {{"wakeAgent": true}} or\n'
     '  {{"wakeAgent": false}}{first}'
     "Next 2, run it in shadow beside the job for a while (it stops no run):\n"
     "  {wrap}\n"
-    "FILE is the file you gave to --out; JOB is the job's full id (ask your agent for it).\n"
+    "JOB is the job's full id (ask your agent for it).\n"
 )
 
 UNKNOWN_ZONE = "this machine does not know that time zone: the pre-check will wake the model every time here"
@@ -394,8 +397,9 @@ def starter(args: argparse.Namespace) -> int:
     if between:
         zone = args.tz if args.tz is not None else "this machine's time"
         what = what.format(start=between[0], end=between[1], zone=zone)
-    wrap = started.command("shadow", "wrap --job JOB --check FILE")
-    print(WRITTEN.format(kind=v["kind"], what=what, first=FIRST[v["kind"]], wrap=wrap), end="")
+    path = shlex.quote(str(out))
+    wrap = started.command("shadow", f"wrap --job JOB --check {path}")
+    print(WRITTEN.format(kind=v["kind"], what=what, first=FIRST[v["kind"]], path=path, wrap=wrap), end="")
     return 0
 
 

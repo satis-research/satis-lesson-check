@@ -44,7 +44,7 @@ Python).
 | `learned_in` | no | Where the correction was first said, as a short key that names nothing: `job:` and the first 8 hex digits of the SHA-256 of the scheduled job's id, or `project:` and the first 8 hex digits of the SHA-256 of the project folder's absolute path. Never a name or a path. No tool of ours sets it yet; a placer that knows the session's own key puts these lessons first. | not known |
 | `said_again` | no | A list of `{"on": day, "agent": label, "n": how often that day}`: each time the person had to say it again. `agent` and `n` are optional (`n` is 1). | `[]` |
 | `scope` | no | `"all"`, or a list of agent labels the lesson is for. | `all` for a `reply` lesson; the `from` agent alone for a `step` lesson that has one |
-| `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
+| `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept`; `proposed` on a `counted` lesson |
 | `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it: the person's own words, rule 8). | `written` |
 | `proposed_on` | no | The day a counter added it as `proposed`, `YYYY-MM-DD` (from version 0.1.10). | not recorded |
 | `proposed_again` | no | A whole number, 0 or more: how many times a counter proposed this lesson's text again, exactly, while it was still `proposed` (set by the importing tool; the lesson is then shown as proposed `1 + proposed_again` times). The later proposals are not added as lessons of their own, and their repeats are noted on this one. | `0` |
@@ -89,7 +89,8 @@ agent with no pause over four hours. The nightly counter reviews the chats one s
    under this rule. In a file without it, a `counted` lesson that says `kept` (or has no
    `state`) was kept by an earlier tool and not by the person: a reader passes it over, and the
    next importing run sets it to `proposed` and writes the key. This is the one case where a
-   tool changes `state` on its own.
+   tool changes `state` on its own. In any file, a `counted` lesson with no `state` is `proposed`,
+   never `kept`: no person said yes to it.
 8. **Our tools change only the lessons they wrote, by id.** A lesson whose `origin` is
    `counted` or `reported` was written by a tool; one whose `origin` is `written` or left out is in
    the person's own words. Every line but the header, and every lesson in the person's own words, is

@@ -43,7 +43,7 @@ PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_co
 | `--ask-command` | none | ask through a command of your own instead of `claude`, a model on your own machine for one (see "Asking a model of your own") |
 | `--body-max` | 300,000 | the most characters of one working stretch that an ask holds; a longer one is read as its beginning and its end. Lower it for a model with a small context window |
 | `--group` | `agent` | a name for this agent, used in file names |
-| `--first-sessions` | 10 | on the first run, how many of your latest sessions it starts from; later runs take only sessions started after those |
+| `--first-sessions` | 10 | on the first run, how many of your latest sessions it starts from; later runs take only sessions started after those, or at the same moment as the latest of them (never one the first run left out) |
 | `--lessons-file` | none | also keep your lessons in a file you own and may edit (see "Your lessons as a file you own"); a full path outside any git repository |
 | `--agent` | `hermes` | the label this agent has in that file (lower-case letters, digits, `.`, `_`, `-`) |
 
@@ -534,7 +534,9 @@ screen (about 50 lines) of 100 characters:
    the page does not know (a plugin's) makes a run not known either.
    **The figure is a replay, not a promise:** what the job's runs that only read cost in the last 14
    days, a day (over the days the record holds, if fewer), with the last 30 days beside it, whatever
-   `--days` is. Each run costs what its own session cost, its side calls included. It is the
+   `--days` is. When those runs cost less a day over the last 3 days, the figure is that lower one, so
+   that a job which runs less often now is not forecast by its past; when it is under four fifths of the
+   14-day figure, the line says both. Each run costs what its own session cost, its side calls included. It is the
    most a pre-check could have saved: the pre-check has to tell those runs beforehand, and the line
    names the tools they read with, which is where it would have to look. With it stands the share of the
    home's cost a day; the largest share first. A job with fewer than 3 such runs in 14 days, or none in
@@ -545,10 +547,12 @@ screen (about 50 lines) of 100 characters:
    cannot know which kind of job it is: where only the model can tell (it searches and judges
    itself), a pre-check cannot help, and the line says so: run the job less often, or name the
    sources it should read. A job that ended at least 4 runs in the last 3 days and said something in
-   more than half of them is not offered: its work may have started, so one line after the cuts names
-   it instead (at most two such jobs). When a cut's job has dates in its instructions, the cut says so,
-   and whether the latest is past, within 14 days or later. A rule that already says when to stay
-   silent is the pre-check, and a job that ends within days cannot be measured. Under a trade the
+   half or more of them is not offered: its work may have started, so one line after the cuts names
+   it instead (at most two such jobs). Nor is a job that failed more often in the last 14 days than it
+   ran quietly: mend the failures first. When a cut's job has dates in its instructions, the cut says
+   so, and whether the latest is past or later. A rule that already says when to stay silent is the
+   pre-check. A job whose latest date is within the next 14 days is not offered, as a cut or as a
+   trade: it may be about to end, and a saving on it could not be measured. Under a trade the
    sentence on dates does not speak of a pre-check: with all dates past it says to check that the job is
    still wanted. A job that
    ran on fewer than 2 of those days is not given "a day": its saving is said per run, with how many
@@ -621,6 +625,11 @@ id, pre-check yes or no, live or not, runs and tokens a day over the last 3 days
 page named it. No name is kept. The next run with `--dir` prints "Since the last page": each job
 named then that has since gained a pre-check, been paused or been removed, its tokens a day then and
 now. A record under a day old is kept as it is, so two runs in a row compare with the same one.
+The record also holds the tokens a day by who asked over those 3 days, and the section sets them beside
+today's, so a page that names no cut still says a week later what changed. It is what was used: less is
+not a saving by itself. When another number of agents could be read, or none of the record's jobs is in
+this home, they are not compared. A record over a day old is replaced at each run: for a comparison over
+a week, run it today and in seven days, not in between.
 
 **What it does not know.** How large your plan's window is, and how it weighs cached tokens; what a
 job looks at, and whether the work would hold after a cut; a refusal the harness got past at once
@@ -684,7 +693,7 @@ What could be cut (tokens a day; largest share of cost first, a trade last):
      {"wakeAgent": false} to skip a run; python3.12 -m satis_counter.shadow starter writes one for
      you. With yours in place of YOUR_CHECK.py:
        python3.12 -m satis_counter.shadow wrap --job a1a1a1a1a1a1 --check YOUR_CHECK.py
-  2. Would have saved 110k a day: in the last 14 days 11 of 12 runs of a job of agent 1 (id
+  2. Would have saved 100k a day: in the last 14 days 11 of 12 runs of a job of agent 1 (id
      b3b3b3b3) sent nothing and only read (1.1M tokens). The record holds 10 days of it. About 9%
      of this home's cost a day. This is the most a pre-check could have saved: it has to tell these
      runs beforehand. They read with: read_file 11. Its pre-check lets these runs through: once
@@ -703,8 +712,14 @@ Plan: the provider account an agent's calls are billed to, as the agent records 
 Sent nothing: a run that ended with the "nothing to report" mark. Only read: no other tool call.
 Refused call: a call a plan turned away (HTTP 429); the retries of one call count once.
 The rest (every job, each agent, this add-on's share, what the page does not know): --all
+To tell us what your home looks like (numbers only, safe to paste): add --share
 ```
 A sample on two made-up agents: [`sample-where.txt`](sample-where.txt), or `python3.12 -m satis_counter.where --sample`.
+
+`--share` prints the page's numbers as a short block instead ([`sample-share.txt`](sample-share.txt), on the same
+made-up agents); it holds no name, no path and no text, and pasting it in an issue on the
+[project's repository](https://github.com/satis-research/satis-lesson-check/issues) is the quickest way to tell us
+what the page found.
 
 **After you cut something.** Record the change the day you make it, with the short id this page printed
 for the job: `saved note --job <short id> --what gate` ([the command](#what-a-change-to-a-scheduled-job-saved-early)).
@@ -841,9 +856,9 @@ Not shown on a real harness yet.
 - `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback`, `fire_file`, `fire_lines_without_outcome` (runs in these days whose per-fire line does not say whether the run was silent), `jobs_file`, `refused_24h`, `refused_in_log`.
 - `jobs`: `job`, `agent`, `status`, `pre_check`, `runs`, `said_nothing`, `said_something`, `failed`, `no_reply_stored`, `tokens`, `silent_tokens`, `days`, `only_read`, `acted`, `unseen` (the runs in `said_nothing`, by what they did).
 - `refused`: `agent`, `plan`, `calls_24h`, `last_seconds_ago`, `refused_now`, `only_failed`, `jobs` (`job`, `runs`, `failed`).
-- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `said_nothing_all_days`, `runs_ended_all_days`, `model`, `replay`, `replay_long`, `names_dates` (`null`, `"past"`, `"soon"` or `"later"`; with `--with-text` also `latest_date`). The `_all_days` pair counts the page's days, the pair before it the last 3. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same days, from 0 to 1, to 4 places; each is null where its token figure is. For a pre-check, `replay` holds what `saves_a_day` is made of (the last 14 days: `days`, `runs_ended`, `only_read`, `acted`, `unseen`, `tokens` of the runs that only read, `days_held`) and `replay_long` the same for 30 days; both are null for a trade.
+- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `saves_weighted_a_day`, `takes_weighted_a_day`, `share_of_cost`, `said_nothing`, `runs_ended`, `said_nothing_all_days`, `runs_ended_all_days`, `model`, `replay`, `replay_long`, `names_dates` (`null`, `"past"` or `"later"`; with `--with-text` also `latest_date`). The `_all_days` pair counts the page's days, the pair before it the last 3. The weighted figures are tokens weighed by list price (whole numbers); `share_of_cost` is their part of the home's weighed tokens a day over the same days, from 0 to 1, to 4 places; each is null where its token figure is. For a pre-check, `replay` holds what `saves_a_day` is made of (the last 14 days: `days`, `runs_ended`, `only_read`, `acted`, `unseen`, `tokens` of the runs that only read, `days_held`) and `replay_long` the same for 30 days; both are null for a trade. `saves_a_day` is the lower of `replay_a_day` (the last 14 days) and `recent_a_day` (the last 3); `a_day_from` says which: `"replay"` or `"recent"`. The three are null for a trade.
 - `spoke_lately`, every job not offered because it spoke lately: `job`, `agent`, `quiet`, `told` (the page's days), `recent_quiet`, `recent_told` (the last 3).
-- `not_offered`, every mostly silent job that is no cut by the rule: `job`, `agent`, `reason` (`silent_work`: too many of its silent runs wrote, sent or ran something; `not_read`: they cannot be read; `too_few` in 14 days; `shadow_silences` and `shadow_skips_none`: its pre-check in shadow) and `replay` (null when it was not read).
+- `not_offered`, every mostly silent job that is no cut by the rule, and a job that would be the trade but may be about to end: `job`, `agent`, `reason` (`silent_work`: too many of its silent runs wrote, sent or ran something; `not_read`: they cannot be read; `too_few` in 14 days; `ends_soon`: its instructions name a date in the next 14 days; `mostly_fails`: more failed than quiet runs in 14 days; `shadow_silences` and `shadow_skips_none`: its pre-check in shadow) and `replay` (null when it was not read).
 - `silent_run_tools`, the tools the runs that sent nothing called in these days, most called first: `tool` (the harness's own name; every other tool together as `"other"`, last), `calls`, `runs`. `silent_runs_without_calls`: how many of those runs called none. Runs whose calls could not be read are in neither.
 
 Names (`name`) only with `--with-text`, absent otherwise. Ids are the page's short ids; agents are the
